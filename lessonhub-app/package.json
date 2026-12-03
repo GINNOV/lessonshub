@@ -27,8 +27,8 @@
     "seed": "tsx prisma/seed.ts"
   },
   "dependencies": {
-    "@auth/core": "0.41.1",
-    "@auth/prisma-adapter": "^2.11.1",
+    "@auth/core": "0.41.3",
+    "@auth/prisma-adapter": "^2.11.3",
     "@google/generative-ai": "^0.24.1",
     "@prisma/adapter-pg": "^7.0.0",
     "@prisma/client": "^7.3.0",
@@ -47,7 +47,7 @@
     "@react-email/render": "^1.2.1",
     "@tailwindcss/typography": "^0.5.19",
     "@vercel/analytics": "^1.5.0",
-    "@vercel/blob": "^0.23.4",
+    "@vercel/blob": "^2.9.0",
     "@vercel/speed-insights": "^1.2.0",
     "bcryptjs": "^2.4.3",
     "class-variance-authority": "^0.7.0",
@@ -58,14 +58,14 @@
     "lucide-react": "^0.400.0",
     "marked": "^16.2.1",
     "nanoid": "^5.1.5",
-    "next": "^15.5.9",
-    "next-auth": "^5.0.0-beta.19",
+    "next": "15.5.29",
+    "next-auth": "5.0.0-beta.32",
     "nodemailer": "^7.0.11",
     "pg": "^8.16.3",
     "react": "^19.2.1",
     "react-confetti": "^6.4.0",
     "react-dom": "^19.2.1",
-    "sharp": "^0.34.3",
+    "sharp": "^0.35.6",
     "sonner": "^2.0.7",
     "tailwind-merge": "^2.3.0",
     "tailwindcss-animate": "^1.0.7",
@@ -84,7 +84,7 @@
     "autoprefixer": "^10.4.19",
     "dotenv-cli": "^7.4.2",
     "eslint": "^9.38.0",
-    "eslint-config-next": "15.5.7",
+    "eslint-config-next": "15.5.29",
     "husky": "^9.1.7",
     "jsdom": "^27.4.0",
     "postcss": "^8.4.38",
@@ -94,10 +94,7 @@
     "typescript": "^5.5.2",
     "vitest": "^4.0.17"
   },
-  "overrides": {
-    "@auth/core": "0.41.1"
-  },
   "engines": {
-    "node": ">=18.18.0 <23"
+    "node": ">=20.9.0 <23"
   }
 }
