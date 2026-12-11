@@ -27,6 +27,7 @@ import { normalizeMultiChoiceText } from "@/lib/multiChoiceAnswers";
 import { marked } from "marked";
 import { cacheTags, revalidateStudentAssignmentViews } from '@/lib/cache-tags';
 import { decimalToNumber, decimalToNullableNumber } from '@/lib/serializers/decimal';
+import { lockTeacherLesson } from '@/lib/teacherLessonLock';
 import {
   assertAssignmentEditable,
   assertAssignmentSubmittable,
@@ -1664,29 +1665,42 @@ export async function sendManualReminder(assignmentId: string) {
 
 export async function failAssignment(assignmentId: string) {
   const session = await auth();
-  if (!session?.user?.id || session.user.role !== Role.TEACHER) {
+  const teacherId = session?.user?.id;
+  if (!teacherId || session.user.role !== Role.TEACHER) {
     return { success: false, error: 'Unauthorized' };
   }
-  
+
   try {
-    const assignment = await prisma.assignment.findUnique({
-      where: { id: assignmentId },
-      include: { student: true, lesson: true },
-    });
-    
-    if (!assignment) {
-      return { success: false, error: 'Assignment not found' };
-    }
-    
-    if (new Date() < new Date(assignment.deadline)) {
-      return { success: false, error: 'Cannot fail an assignment before its deadline.' };
-    }
+    const outcome = await prisma.$transaction(async (tx) => {
+      const target = await tx.assignment.findUnique({
+        where: { id: assignmentId, lesson: { teacherId } },
+        select: { lessonId: true },
+      });
+      if (!target || !(await lockTeacherLesson(tx, target.lessonId, teacherId))) {
+        return { success: false, error: 'Assignment not found' } as const;
+      }
 
-    await prisma.assignment.update({
-      where: { id: assignmentId },
-      data: { status: AssignmentStatus.FAILED, score: -1 },
-    });
+      const assignment = await tx.assignment.findUnique({
+        where: { id: assignmentId, lessonId: target.lessonId },
+        select: { deadline: true },
+      });
+      if (!assignment) {
+        return { success: false, error: 'Assignment not found' } as const;
+      }
+      if (new Date() < assignment.deadline) {
+        return { success: false, error: 'Cannot fail an assignment before its deadline.' } as const;
+      }
 
+      const updated = await tx.assignment.update({
+        where: { id: assignmentId, lessonId: target.lessonId },
+        data: { status: AssignmentStatus.FAILED, score: -1 },
+        include: { student: { select: { name: true, email: true } }, lesson: { select: { title: true } } },
+      });
+      return { success: true, assignment: updated } as const;
+    });
+    if (!outcome.success) return outcome;
+
+    const { assignment } = outcome;
     const template = await getEmailTemplateByName('failed');
     if (template && assignment.student?.email) {
       const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;

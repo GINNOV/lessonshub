@@ -543,6 +543,11 @@ export async function getAllLessons() {
  * @returns An object indicating success or failure.
  */
 export async function reassignLesson(lessonId: string, newTeacherId: string | null) {
+    const session = await auth();
+    if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
+        return { success: false, error: 'Unauthorized' };
+    }
+
     try {
         await prisma.lesson.update({
             where: { id: lessonId },
