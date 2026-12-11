@@ -1,10 +1,12 @@
 import { auth } from '@/auth';
-import { AssignmentStatus, PointReason, Prisma, Role } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { createButton } from '@/lib/email-templates';
 import { sendEmail } from '@/lib/email-templates.server';
 import { revalidateStudentAssignmentViews } from '@/lib/cache-tags';
 import { lockTeacherLesson } from '@/lib/teacherLessonLock';
+import { isAssignmentWriteConflict, runAssignmentTransaction } from '@/lib/assignment-lock';
+import { reassignAssignment } from '@/lib/reassignAssignment';
 
 const assignmentEmailFields = {
   id: true,
@@ -77,7 +79,7 @@ export async function PATCH(request: Request) {
   const notifyOnStartDate = notificationOption === 'on_start_date';
   const immediate = notificationOption === 'immediate';
   try {
-    const result = await prisma.$transaction(async tx => {
+    const result = await runAssignmentTransaction(async tx => {
       if (!(await lockTeacherLesson(tx, lessonId, teacherId))) {
         return { status: 404, error: 'Lesson not found.' } as const;
       }
@@ -108,7 +110,7 @@ export async function PATCH(request: Request) {
       const previous = await tx.assignment.findMany({
         where: { lessonId, studentId: { in: changeIds } },
         select: {
-          id: true, studentId: true, deadline: true, originalDeadline: true, pointsAwarded: true,
+          id: true, studentId: true, deadline: true, originalDeadline: true,
         },
       });
       const byStudent = new Map(previous.map(assignment => [assignment.studentId, assignment]));
@@ -142,58 +144,19 @@ export async function PATCH(request: Request) {
         });
         changed.push({ assignment, notifyImmediately: false });
       }
-      for (const { studentId, deadline, startDate } of resets) {
-        const existing = byStudent.get(studentId);
-        if (!existing) continue;
-
-        if (existing.pointsAwarded > 0) {
-          await tx.user.update({
-            where: { id: studentId },
-            data: { totalPoints: { decrement: existing.pointsAwarded } },
-          });
-          await tx.pointTransaction.deleteMany({
-            where: { assignmentId: existing.id, reason: PointReason.ASSIGNMENT_GRADED },
-          });
-        }
-
-        const assignment = await tx.assignment.update({
-          where: { id: existing.id },
-          data: {
-            assignedAt: new Date(),
-            startDate,
-            deadline,
-            originalDeadline: deadline,
-            status: AssignmentStatus.PENDING,
-            score: null,
-            gradedAt: null,
-            studentNotes: null,
-            rating: null,
-            answers: Prisma.DbNull,
-            draftAnswers: Prisma.DbNull,
-            draftStudentNotes: null,
-            draftRating: null,
-            draftUpdatedAt: null,
-            teacherComments: null,
-            teacherAnswerComments: Prisma.DbNull,
-            pointsAwarded: 0,
-            extraPoints: 0,
-            reminderSentAt: null,
-            milestoneNotified: false,
-            notifyOnStartDate,
-            pastDueWarningSentAt: null,
-            gradedByTeacher: false,
-            lyricDraftAnswers: Prisma.DbNull,
-            lyricDraftMode: null,
-            lyricDraftReadSwitches: null,
-            lyricDraftUpdatedAt: null,
-            newsArticleTapCount: 0,
-          },
+      for (const { studentId, deadline, startDate } of resets.sort((a, b) => a.studentId.localeCompare(b.studentId))) {
+        const reassigned = await reassignAssignment(tx, {
+          lessonId, studentId, assignedAt: new Date(), startDate, deadline, notifyOnStartDate,
+        });
+        if (!reassigned) continue;
+        const assignment = await tx.assignment.findUniqueOrThrow({
+          where: { id: reassigned.id },
           select: assignmentEmailFields,
         });
         changed.push({ assignment, notifyImmediately: immediate });
       }
       return { lesson, changed, removed: previous.filter(entry => removals.includes(entry.studentId)) };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
+    }, 30_000);
 
     if ('error' in result) return Response.json({ error: result.error }, { status: result.status });
 
@@ -233,7 +196,7 @@ export async function PATCH(request: Request) {
 
     return Response.json({ success: true });
   } catch (error) {
-    if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2002', 'P2034'].includes(error.code)) {
+    if (isAssignmentWriteConflict(error) || (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002')) {
       return Response.json({ error: 'Assignments have changed. Reload and try again.' }, { status: 409 });
     }
     console.error('Failed to update assignments:', error);

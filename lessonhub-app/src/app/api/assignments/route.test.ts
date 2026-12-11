@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PATCH } from "./route";
 
-const { tx, transaction, sendEmail } = vi.hoisted(() => ({
+const { tx, transaction, sendEmail, reassignAssignment } = vi.hoisted(() => ({
   tx: {
     $queryRaw: vi.fn(),
     lesson: { findUniqueOrThrow: vi.fn() },
@@ -9,14 +9,14 @@ const { tx, transaction, sendEmail } = vi.hoisted(() => ({
       create: vi.fn(),
       deleteMany: vi.fn(),
       findMany: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    user: { update: vi.fn() },
-    pointTransaction: { deleteMany: vi.fn() },
   },
   transaction: vi.fn(),
   sendEmail: vi.fn(),
+  reassignAssignment: vi.fn(),
 }));
 
 vi.mock("@/auth", () => ({
@@ -25,6 +25,7 @@ vi.mock("@/auth", () => ({
 vi.mock("@/lib/prisma", () => ({ default: { $transaction: transaction } }));
 vi.mock("@/lib/email-templates.server", () => ({ sendEmail }));
 vi.mock("@/lib/cache-tags", () => ({ revalidateStudentAssignmentViews: vi.fn() }));
+vi.mock("@/lib/reassignAssignment", () => ({ reassignAssignment }));
 
 const startDate = "2026-12-11T09:00:00Z";
 const deadline = "2026-12-12T09:00:00Z";
@@ -116,6 +117,7 @@ describe("assignment PATCH ownership", () => {
     expect(tx.assignment.deleteMany).not.toHaveBeenCalled();
     expect(tx.assignment.create).not.toHaveBeenCalled();
     expect(tx.assignment.update).not.toHaveBeenCalled();
+    expect(reassignAssignment).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
@@ -144,6 +146,8 @@ describe("assignment PATCH ownership", () => {
       { id: "existing-b", studentId: "past-student-b", pointsAwarded: 0 },
     ]);
     tx.assignment.update.mockResolvedValue(createdAssignment);
+    tx.assignment.findUniqueOrThrow.mockResolvedValue(createdAssignment);
+    reassignAssignment.mockResolvedValue({ id: "existing-b" });
 
     const response = await PATCH(makeRequest("own-lesson", {
       studentIdsToAssign: [],
@@ -154,12 +158,12 @@ describe("assignment PATCH ownership", () => {
     expect(response.status).toBe(200);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.assignment.update).toHaveBeenCalledTimes(2);
+    expect(tx.assignment.update).toHaveBeenCalledOnce();
     expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
       where: { lessonId_studentId: { lessonId: "own-lesson", studentId: "past-student-a" } },
     }));
-    expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "existing-b" },
+    expect(reassignAssignment).toHaveBeenCalledWith(tx, expect.objectContaining({
+      lessonId: "own-lesson", studentId: "past-student-b",
     }));
   });
 

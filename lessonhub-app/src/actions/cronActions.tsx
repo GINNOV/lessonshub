@@ -81,7 +81,7 @@ export async function failExpiredAssignments(graceHours: number = 24) {
     });
     if (newsArticleExpired.length > 0) {
       await prisma.assignment.updateMany({
-        where: { id: { in: newsArticleExpired.map(a => a.id) } },
+        where: { id: { in: newsArticleExpired.map(a => a.id) }, status: AssignmentStatus.PENDING, deadline: { lt: now } },
         data: { status: AssignmentStatus.COMPLETED },
       });
     }
@@ -102,20 +102,22 @@ export async function failExpiredAssignments(graceHours: number = 24) {
     const newsArticleIds = expired.filter(a => a.lesson?.type === LessonType.NEWS_ARTICLE).map(a => a.id);
     const failIds = expired.filter(a => a.lesson?.type !== LessonType.NEWS_ARTICLE).map(a => a.id);
 
+    let failedCount = 0;
     if (failIds.length > 0) {
-      await prisma.assignment.updateMany({
-        where: { id: { in: failIds } },
+      const failed = await prisma.assignment.updateMany({
+        where: { id: { in: failIds }, status: AssignmentStatus.PENDING, deadline: { lt: cutoff } },
         data: { status: AssignmentStatus.FAILED },
       });
+      failedCount = failed.count;
     }
     if (newsArticleIds.length > 0) {
       await prisma.assignment.updateMany({
-        where: { id: { in: newsArticleIds } },
+        where: { id: { in: newsArticleIds }, status: AssignmentStatus.PENDING, deadline: { lt: cutoff } },
         data: { status: AssignmentStatus.COMPLETED },
       });
     }
 
-    return { success: true, failedCount: failIds.length };
+    return { success: true, failedCount };
   } catch (error) {
     console.error("FAIL_EXPIRED_ASSIGNMENTS_ERROR", error);
     return { success: false, message: "Failed to fail expired assignments." };
