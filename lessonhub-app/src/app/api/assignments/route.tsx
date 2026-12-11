@@ -4,11 +4,13 @@ import prisma from '@/lib/prisma';
 import { createButton } from '@/lib/email-templates';
 import { sendEmail } from '@/lib/email-templates.server';
 import { revalidateStudentAssignmentViews } from '@/lib/cache-tags';
+import { lockTeacherLesson } from '@/lib/teacherLessonLock';
 
 const assignmentEmailFields = {
   id: true,
   studentId: true,
   startDate: true,
+  assignedAt: true,
   deadline: true,
   notifyOnStartDate: true,
   student: { select: { name: true, email: true, timeZone: true } },
@@ -76,24 +78,32 @@ export async function PATCH(request: Request) {
   const immediate = notificationOption === 'immediate';
   try {
     const result = await prisma.$transaction(async tx => {
-      const lesson = await tx.lesson.findFirst({
-        where: { id: lessonId, teacherId },
+      if (!(await lockTeacherLesson(tx, lessonId, teacherId))) {
+        return { status: 404, error: 'Lesson not found.' } as const;
+      }
+
+      const newStudentIds = creates.map(entry => entry.studentId);
+      if (newStudentIds.length) {
+        const eligibleRecipients = await tx.$queryRaw<{ studentId: string }[]>`
+          SELECT roster."studentId"
+          FROM "TeachersForStudent" roster
+          JOIN "User" student ON student.id = roster."studentId"
+          WHERE roster."teacherId" = ${teacherId}
+            AND roster."studentId" IN (${Prisma.join(newStudentIds)})
+            AND student.role = 'STUDENT'
+            AND NOT student."isTakingBreak"
+            AND NOT student."isSuspended"
+          FOR KEY SHARE OF roster
+        `;
+        if (eligibleRecipients.length !== newStudentIds.length) {
+          return { status: 403, error: 'Some students are unavailable or outside your roster.' } as const;
+        }
+      }
+
+      const lesson = await tx.lesson.findUniqueOrThrow({
+        where: { id: lessonId },
         select: { title: true },
       });
-      if (!lesson) return { status: 404, error: 'Lesson not found.' } as const;
-
-      const eligibleCount = await tx.user.count({
-        where: {
-          id: { in: creates.map(entry => entry.studentId) },
-          role: Role.STUDENT,
-          isTakingBreak: false,
-          isSuspended: false,
-          teachers: { some: { teacherId } },
-        },
-      });
-      if (eligibleCount !== creates.length) {
-        return { status: 403, error: 'Some students are unavailable or outside your roster.' } as const;
-      }
 
       const previous = await tx.assignment.findMany({
         where: { lessonId, studentId: { in: changeIds } },
@@ -183,15 +193,16 @@ export async function PATCH(request: Request) {
         changed.push({ assignment, notifyImmediately: immediate });
       }
       return { lesson, changed, removed: previous.filter(entry => removals.includes(entry.studentId)) };
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30_000 });
 
     if ('error' in result) return Response.json({ error: result.error }, { status: result.status });
 
     for (const { id, studentId } of result.removed) {
       revalidateStudentAssignmentViews({ assignmentId: id, studentId, lessonId, teacherId });
     }
+    const sentStartNotifications: Pick<AssignmentEmail, 'id' | 'startDate' | 'assignedAt'>[] = [];
     for (const { assignment, notifyImmediately } of result.changed) {
-      const { id, student, studentId, startDate, deadline } = assignment;
+      const { id, student, studentId, startDate, assignedAt, deadline } = assignment;
       revalidateStudentAssignmentViews({ assignmentId: id, studentId, lessonId, teacherId });
       const scheduledNow = assignment.notifyOnStartDate && startDate <= new Date();
       if (!student.email || (!notifyImmediately && !scheduledNow)) continue;
@@ -207,12 +218,17 @@ export async function PATCH(request: Request) {
           button: createButton('Start Lesson', `${process.env.AUTH_URL}/assignments/${id}`),
         },
       });
-      if (delivered && scheduledNow) {
-        await prisma.assignment.updateMany({
-          where: { id, startDate, notifyOnStartDate: true },
+      if (delivered && scheduledNow) sentStartNotifications.push({ id, startDate, assignedAt });
+    }
+
+    if (sentStartNotifications.length) {
+      await prisma.$transaction(async tx => {
+        if (!(await lockTeacherLesson(tx, lessonId, teacherId))) return;
+        await tx.assignment.updateMany({
+          where: { lessonId, notifyOnStartDate: true, OR: sentStartNotifications },
           data: { notifyOnStartDate: false },
         });
-      }
+      });
     }
 
     return Response.json({ success: true });
