@@ -367,6 +367,7 @@ model Assignment {
   lesson              Lesson           @relation(fields: [lessonId], references: [id], onDelete: Cascade)
   student             User             @relation(fields: [studentId], references: [id], onDelete: Cascade)
   pointTransactions   PointTransaction[]
+  gameEvents          AssignmentGameEvent[]
   badgeAwards         UserBadge[]
   lyricDraftAnswers   Json?
   lyricDraftMode      String?
@@ -375,6 +376,25 @@ model Assignment {
   newsArticleTapCount Int       @default(0)
 
   @@unique([lessonId, studentId])
+}
+
+model AssignmentGameEvent {
+  assignmentId String
+  assignedAt   DateTime
+  runId        String   @db.Uuid
+  sequence     Int
+  action       String
+  itemKey      String?
+  creditedKey  String?
+  correct      Boolean
+  reveal       String?
+  attempts     Int
+  pointsDelta  Int
+  eurosDelta   Int
+  assignment   Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+
+  @@id([assignmentId, runId, sequence])
+  @@unique([assignmentId, assignedAt, creditedKey])
 }
 
 model InstructionBooklet {

@@ -3,13 +3,7 @@
 import { useMemo } from 'react';
 import ArkaningGame from '@/app/games/arkaning/ArkaningGame';
 
-type AnswerChoice = 'ing' | 'not-ing';
-
-type ArkaningQuestion = {
-  prompt: string;
-  answer: AnswerChoice;
-  reveal: string;
-};
+import { normalizeArkaningQuestions } from '@/lib/game-scoring';
 
 type ArkaningLessonConfig = {
   questionBank?: unknown;
@@ -21,37 +15,18 @@ type ArkaningLessonConfig = {
   wrongsPerLife?: number | null;
 };
 
-const normalizeAnswer = (value: unknown): AnswerChoice | null => {
-  const raw = String(value ?? '').trim().toLowerCase();
-  if (raw === 'ing' || raw === '-ing') return 'ing';
-  if (raw === 'not-ing' || raw === 'not ing' || raw === 'not-ing.') return 'not-ing';
-  return null;
-};
-
-const normalizeQuestions = (questionBank: unknown): ArkaningQuestion[] => {
-  if (!Array.isArray(questionBank)) return [];
-  return questionBank
-    .map((item) => {
-      if (!item || typeof item !== 'object') return null;
-      const prompt = typeof (item as any).prompt === 'string' ? (item as any).prompt.trim() : '';
-      const reveal = typeof (item as any).reveal === 'string' ? (item as any).reveal.trim() : '';
-      const answer = normalizeAnswer((item as any).answer);
-      if (!prompt || !reveal || !answer) return null;
-      return { prompt, reveal, answer };
-    })
-    .filter((item): item is ArkaningQuestion => Boolean(item));
-};
-
 export default function ArkaningLessonPlayer({
   config,
   assignmentId,
+  assignedPrompts,
 }: {
   config: ArkaningLessonConfig | null;
   assignmentId?: string;
+  assignedPrompts?: string[];
 }) {
   const questions = useMemo(
-    () => normalizeQuestions(config?.questionBank),
-    [config?.questionBank],
+    () => assignedPrompts ? assignedPrompts.map(prompt => ({ prompt })) : normalizeArkaningQuestions(config?.questionBank),
+    [assignedPrompts, config?.questionBank],
   );
   const settings = useMemo(
     () => ({
