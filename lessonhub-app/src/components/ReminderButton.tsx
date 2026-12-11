@@ -3,7 +3,7 @@
 'use client';
 
 import { useState } from 'react';
-import { sendManualReminder } from '@/actions/lessonActions';
+import { sendManualReminder } from '@/actions/lessonMutations';
 import { Button } from '@/components/ui/button';
 
 interface ReminderButtonProps {

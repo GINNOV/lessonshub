@@ -239,63 +239,35 @@ export async function runDailyLessonAutomations(referenceDate = new Date()): Pro
 
   for (const job of jobs) {
     const existingRun = job.runs[0]
-    if (existingRun?.status === AutomationJobRunStatus.SUCCESS || existingRun?.status === AutomationJobRunStatus.SKIPPED) {
+    const runKey = { jobId: job.id, runDate }
+    if (existingRun && existingRun.status !== AutomationJobRunStatus.FAILED) {
       results.push({
         ok: existingRun.status === AutomationJobRunStatus.SUCCESS,
         jobId: job.id,
         jobName: job.name,
         status: existingRun.status,
-        message: existingRun.message ?? 'Already processed for today.',
+        message: existingRun.message ?? 'Already processed or running today.',
         lessonId: existingRun.lessonId ?? undefined,
       })
       continue
     }
 
     if (!existingRun) {
-      try {
-        await prisma.automationJobRun.create({
-          data: {
-            jobId: job.id,
-            runDate,
-            status: AutomationJobRunStatus.PENDING,
-            message: 'Automation run started.',
-          },
-        })
-      } catch (error) {
-        const rerun = await prisma.automationJobRun.findUnique({
-          where: {
-            jobId_runDate: {
-              jobId: job.id,
-              runDate,
-            },
-          },
-        })
-        if (rerun?.status === AutomationJobRunStatus.SUCCESS || rerun?.status === AutomationJobRunStatus.SKIPPED) {
-          results.push({
-            ok: rerun.status === AutomationJobRunStatus.SUCCESS,
-            jobId: job.id,
-            jobName: job.name,
-            status: rerun.status,
-            message: rerun.message ?? 'Already processed for today.',
-            lessonId: rerun.lessonId ?? undefined,
-          })
-          continue
-        }
-      }
+      const claimed = await prisma.automationJobRun.createMany({
+        data: { ...runKey, status: AutomationJobRunStatus.PENDING, message: 'Automation run started.' },
+        skipDuplicates: true,
+      })
+      if (claimed.count === 0) continue
     } else {
-      await prisma.automationJobRun.update({
-        where: {
-          jobId_runDate: {
-            jobId: job.id,
-            runDate,
-          },
-        },
+      const claimed = await prisma.automationJobRun.updateMany({
+        where: { ...runKey, status: AutomationJobRunStatus.FAILED, updatedAt: existingRun.updatedAt },
         data: {
           status: AutomationJobRunStatus.PENDING,
           message: 'Automation run restarted.',
           lessonId: null,
         },
       })
+      if (claimed.count === 0) continue
     }
 
     try {

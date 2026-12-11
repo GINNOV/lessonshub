@@ -1,366 +1,226 @@
-// file: src/app/api/assignments/route.tsx
-import { auth } from "@/auth";
-import { AssignmentStatus, Prisma, Role } from "@prisma/client";
-import prisma from "@/lib/prisma";
-import { createButton } from "@/lib/email-templates";
-import { sendEmail } from "@/lib/email-templates.server";
-import { AssignmentScheduleEntry, getImmediateStartStudentIds } from "@/lib/assignmentNotifications";
+import { auth } from '@/auth';
+import { AssignmentStatus, PointReason, Prisma, Role } from '@prisma/client';
+import prisma from '@/lib/prisma';
+import { createButton } from '@/lib/email-templates';
+import { sendEmail } from '@/lib/email-templates.server';
+import { revalidateStudentAssignmentViews } from '@/lib/cache-tags';
 
-export async function PATCH(req: Request) {
+const assignmentEmailFields = {
+  id: true,
+  studentId: true,
+  startDate: true,
+  deadline: true,
+  notifyOnStartDate: true,
+  student: { select: { name: true, email: true, timeZone: true } },
+} satisfies Prisma.AssignmentSelect;
+
+type AssignmentEmail = Prisma.AssignmentGetPayload<{ select: typeof assignmentEmailFields }>;
+
+function readSchedules(value: unknown) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return null;
+
+  const schedules: { studentId: string; startDate: Date; deadline: Date }[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry.studentId !== 'string' || !entry.studentId ||
+        typeof entry.startDate !== 'string' || typeof entry.deadline !== 'string') return null;
+    const startDate = new Date(entry.startDate);
+    const deadline = new Date(entry.deadline);
+    if (!(startDate <= deadline)) return null;
+    schedules.push({ studentId: entry.studentId, startDate, deadline });
+  }
+  return schedules;
+}
+
+function formatDeadline(deadline: Date, timeZone?: string | null) {
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: timeZone || undefined,
+    }).format(deadline);
+  } catch {
+    return deadline.toLocaleString();
+  }
+}
+
+export async function PATCH(request: Request) {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== Role.TEACHER) {
-    return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401 });
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const teacherId = session.user.id;
+
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body.lessonId !== 'string' || !body.lessonId) {
+    return Response.json({ error: 'Lesson ID is required.' }, { status: 400 });
+  }
+  const { lessonId, notificationOption } = body;
+  const creates = readSchedules(body.studentIdsToAssign);
+  const updates = readSchedules(body.studentIdsToUpdate);
+  const resets = readSchedules(body.studentIdsToReassign);
+  const removals: unknown = body.studentIdsToUnassign ?? [];
+  if (!creates || !updates || !resets || !Array.isArray(removals) ||
+      !removals.every(id => typeof id === 'string' && id.length > 0) ||
+      (notificationOption !== undefined && !['immediate', 'none', 'on_start_date'].includes(notificationOption))) {
+    return Response.json({ error: 'Invalid assignment schedule.' }, { status: 400 });
   }
 
+  const scheduled = [...creates, ...updates, ...resets];
+  const changeIds = [...scheduled.map(entry => entry.studentId), ...removals];
+  if (new Set(changeIds).size !== changeIds.length) {
+    return Response.json({ error: 'Each student can appear only once.' }, { status: 400 });
+  }
+
+  const notifyOnStartDate = notificationOption === 'on_start_date';
+  const immediate = notificationOption === 'immediate';
   try {
-    const body = await req.json();
-    const {
-      lessonId,
-      studentIdsToAssign,
-      studentIdsToUpdate,
-      studentIdsToReassign,
-      studentIdsToUnassign,
-      notificationOption, // 'immediate', 'on_start_date', or 'none'
-    } = body;
+    const result = await prisma.$transaction(async tx => {
+      const lesson = await tx.lesson.findFirst({
+        where: { id: lessonId, teacherId },
+        select: { title: true },
+      });
+      if (!lesson) return { status: 404, error: 'Lesson not found.' } as const;
 
-    type AssignmentRequestPayload = {
-      studentId: string;
-      deadline: string;
-      startDate: string;
-    };
-
-    type AssignmentWithRelations = {
-      id: string;
-      deadline: Date;
-      startDate: Date;
-      student: {
-        email: string | null;
-        name: string | null;
-        timeZone: string | null;
-      } | null;
-      lesson: {
-        title: string;
-        teacher: {
-          name: string | null;
-        } | null;
-      } | null;
-    };
-
-    const formatDeadline = (deadline: Date, timeZone?: string | null) => {
-      try {
-        return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: timeZone || undefined }).format(deadline);
-      } catch {
-        return deadline.toLocaleString();
+      const eligibleCount = await tx.user.count({
+        where: {
+          id: { in: creates.map(entry => entry.studentId) },
+          role: Role.STUDENT,
+          isTakingBreak: false,
+          isSuspended: false,
+          teachers: { some: { teacherId } },
+        },
+      });
+      if (eligibleCount !== creates.length) {
+        return { status: 403, error: 'Some students are unavailable or outside your roster.' } as const;
       }
-    };
 
-    const sendStartAvailabilityEmail = async (assignment: AssignmentWithRelations) => {
-      const student = assignment.student;
-      const lesson = assignment.lesson;
-      if (!student?.email || !lesson?.teacher) {
-        return false;
+      const previous = await tx.assignment.findMany({
+        where: { lessonId, studentId: { in: changeIds } },
+        select: {
+          id: true, studentId: true, deadline: true, originalDeadline: true, pointsAwarded: true,
+        },
+      });
+      const byStudent = new Map(previous.map(assignment => [assignment.studentId, assignment]));
+      if (creates.some(entry => byStudent.has(entry.studentId)) ||
+          [...updates, ...resets].some(entry => !byStudent.has(entry.studentId))) {
+        return { status: 409, error: 'Assignments have changed. Reload and try again.' } as const;
       }
-      const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
-      const deadlineStr = formatDeadline(new Date(assignment.deadline), student.timeZone);
-      await sendEmail({
+
+      if (removals.length) {
+        await tx.assignment.deleteMany({ where: { lessonId, studentId: { in: removals } } });
+      }
+      const changed: { assignment: AssignmentEmail; notifyImmediately: boolean }[] = [];
+      for (const entry of creates) {
+        const assignment = await tx.assignment.create({
+          data: { ...entry, lessonId, originalDeadline: entry.deadline, notifyOnStartDate },
+          select: assignmentEmailFields,
+        });
+        changed.push({ assignment, notifyImmediately: immediate });
+      }
+      for (const { studentId, deadline, startDate } of updates) {
+        const existing = byStudent.get(studentId);
+        const assignment = await tx.assignment.update({
+          where: { lessonId_studentId: { lessonId, studentId } },
+          data: {
+            deadline,
+            startDate,
+            originalDeadline: existing?.originalDeadline ?? existing?.deadline,
+            notifyOnStartDate: notifyOnStartDate ? true : notificationOption === 'none' ? false : undefined,
+          },
+          select: assignmentEmailFields,
+        });
+        changed.push({ assignment, notifyImmediately: false });
+      }
+      for (const { studentId, deadline, startDate } of resets) {
+        const existing = byStudent.get(studentId);
+        if (!existing) continue;
+
+        if (existing.pointsAwarded > 0) {
+          await tx.user.update({
+            where: { id: studentId },
+            data: { totalPoints: { decrement: existing.pointsAwarded } },
+          });
+          await tx.pointTransaction.deleteMany({
+            where: { assignmentId: existing.id, reason: PointReason.ASSIGNMENT_GRADED },
+          });
+        }
+
+        const assignment = await tx.assignment.update({
+          where: { id: existing.id },
+          data: {
+            assignedAt: new Date(),
+            startDate,
+            deadline,
+            originalDeadline: deadline,
+            status: AssignmentStatus.PENDING,
+            score: null,
+            gradedAt: null,
+            studentNotes: null,
+            rating: null,
+            answers: Prisma.DbNull,
+            draftAnswers: Prisma.DbNull,
+            draftStudentNotes: null,
+            draftRating: null,
+            draftUpdatedAt: null,
+            teacherComments: null,
+            teacherAnswerComments: Prisma.DbNull,
+            pointsAwarded: 0,
+            extraPoints: 0,
+            reminderSentAt: null,
+            milestoneNotified: false,
+            notifyOnStartDate,
+            pastDueWarningSentAt: null,
+            gradedByTeacher: false,
+            lyricDraftAnswers: Prisma.DbNull,
+            lyricDraftMode: null,
+            lyricDraftReadSwitches: null,
+            lyricDraftUpdatedAt: null,
+            newsArticleTapCount: 0,
+          },
+          select: assignmentEmailFields,
+        });
+        changed.push({ assignment, notifyImmediately: immediate });
+      }
+      return { lesson, changed, removed: previous.filter(entry => removals.includes(entry.studentId)) };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+
+    if ('error' in result) return Response.json({ error: result.error }, { status: result.status });
+
+    for (const { id, studentId } of result.removed) {
+      revalidateStudentAssignmentViews({ assignmentId: id, studentId, lessonId, teacherId });
+    }
+    for (const { assignment, notifyImmediately } of result.changed) {
+      const { id, student, studentId, startDate, deadline } = assignment;
+      revalidateStudentAssignmentViews({ assignmentId: id, studentId, lessonId, teacherId });
+      const scheduledNow = assignment.notifyOnStartDate && startDate <= new Date();
+      if (!student.email || (!notifyImmediately && !scheduledNow)) continue;
+
+      const delivered = await sendEmail({
         to: student.email,
         templateName: 'new_assignment',
         data: {
           studentName: student.name || 'student',
-          teacherName: lesson.teacher.name || 'Your Teacher',
-          lessonTitle: lesson.title,
-          deadline: deadlineStr,
-          button: createButton('Start Lesson', assignmentUrl),
+          teacherName: session.user.name || 'Your Teacher',
+          lessonTitle: result.lesson.title,
+          deadline: formatDeadline(deadline, student.timeZone),
+          button: createButton('Start Lesson', `${process.env.AUTH_URL}/assignments/${id}`),
         },
       });
-      return true;
-    };
-
-    if (!lessonId) {
-      return new Response(JSON.stringify({ error: "Lesson ID is required" }), { status: 400 });
-    }
-
-    const assignmentsToAssign = Array.isArray(studentIdsToAssign)
-      ? (studentIdsToAssign as AssignmentRequestPayload[])
-      : [];
-    const assignmentsToUpdate = Array.isArray(studentIdsToUpdate)
-      ? (studentIdsToUpdate as AssignmentRequestPayload[])
-      : [];
-    const assignmentsToReassign = Array.isArray(studentIdsToReassign)
-      ? (studentIdsToReassign as AssignmentRequestPayload[])
-      : [];
-    const studentIdsToUnassignArray = Array.isArray(studentIdsToUnassign)
-      ? (studentIdsToUnassign as string[])
-      : [];
-
-    // Unassign students
-    if (studentIdsToUnassignArray.length > 0) {
-      await prisma.assignment.deleteMany({
-        where: { lessonId, studentId: { in: studentIdsToUnassignArray } },
-      });
-    }
-
-    const shouldScheduleStartNotificationsForNewAssignments = notificationOption === 'on_start_date';
-    const disableStartNotifications = notificationOption === 'none';
-    const shouldNotifyImmediately = notificationOption === 'immediate';
-
-    // Assign new students
-    if (assignmentsToAssign.length > 0) {
-      const assignmentsData = assignmentsToAssign.map((item) => {
-        const parsedDeadline = new Date(item.deadline);
-        return {
-          lessonId,
-          studentId: item.studentId,
-          deadline: parsedDeadline,
-          originalDeadline: parsedDeadline,
-          startDate: new Date(item.startDate),
-          notifyOnStartDate: shouldScheduleStartNotificationsForNewAssignments,
-        };
-      });
-      await prisma.assignment.createMany({ data: assignmentsData });
-
-      if (shouldNotifyImmediately) {
-         const newlyAssignedStudents = await prisma.user.findMany({
-          where: { id: { in: assignmentsToAssign.map((item) => item.studentId) } },
-          select: { id: true, email: true, name: true, timeZone: true },
+      if (delivered && scheduledNow) {
+        await prisma.assignment.updateMany({
+          where: { id, startDate, notifyOnStartDate: true },
+          data: { notifyOnStartDate: false },
         });
-
-        const newlyCreatedAssignments = await prisma.assignment.findMany({
-          where: {
-            lessonId,
-            studentId: { in: assignmentsToAssign.map((item) => item.studentId) },
-          },
-          select: { id: true, studentId: true, deadline: true },
-        });
-        const assignmentByStudentId = new Map(
-          newlyCreatedAssignments.map((assignment) => [assignment.studentId, assignment]),
-        );
-
-        const lesson = await prisma.lesson.findUnique({ where: { id: lessonId }, include: { teacher: true }});
-        if (lesson) {
-            for (const student of newlyAssignedStudents) {
-                if (student.email) {
-                    const assignment = assignmentByStudentId.get(student.id);
-                    const assignmentUrl = assignment
-                      ? `${process.env.AUTH_URL}/assignments/${assignment.id}`
-                      : `${process.env.AUTH_URL}/my-lessons`;
-                    const deadlineSource = assignment?.deadline ?? assignmentsToAssign.find((i) => i.studentId === student.id)?.deadline;
-                    const deadlineStr = deadlineSource ? formatDeadline(new Date(deadlineSource), student.timeZone) : '';
-                    await sendEmail({
-                        to: student.email,
-                        templateName: 'new_assignment',
-                        data: {
-                            studentName: student.name || 'student',
-                            teacherName: lesson.teacher?.name || 'Your Teacher',
-                            lessonTitle: lesson.title,
-                            deadline: deadlineStr,
-                            button: createButton('Start Lesson', assignmentUrl)
-                        }
-                    });
-                }
-            }
-        }
-      }
-
-      if (shouldScheduleStartNotificationsForNewAssignments) {
-        const now = new Date();
-        const scheduleEntries: AssignmentScheduleEntry[] = assignmentsData.map(({ studentId, startDate }) => ({
-          studentId,
-          startDate,
-        }));
-        const studentIdsNeedingImmediateNotification = getImmediateStartStudentIds(scheduleEntries, now);
-
-        if (studentIdsNeedingImmediateNotification.length > 0) {
-          const assignmentsNeedingEmail = await prisma.assignment.findMany({
-            where: {
-              lessonId,
-              studentId: { in: studentIdsNeedingImmediateNotification },
-            },
-            include: {
-              student: true,
-              lesson: { include: { teacher: true } },
-            },
-          });
-
-          const idsToDisable: string[] = [];
-          for (const assignment of assignmentsNeedingEmail as AssignmentWithRelations[]) {
-            const didSend = await sendStartAvailabilityEmail(assignment);
-            if (didSend) {
-              idsToDisable.push(assignment.id);
-            }
-          }
-
-          if (idsToDisable.length > 0) {
-            await prisma.assignment.updateMany({
-              where: { id: { in: idsToDisable } },
-              data: { notifyOnStartDate: false },
-            });
-          }
-        }
       }
     }
 
-    // Reassign existing students (reset assignment state)
-    if (assignmentsToReassign.length > 0) {
-      for (const item of assignmentsToReassign) {
-        const parsedDeadline = new Date(item.deadline);
-        const parsedStartDate = new Date(item.startDate);
-        const shouldNotifyOnStartDate = shouldScheduleStartNotificationsForNewAssignments;
-
-        const reassigned = await prisma.$transaction(async (tx) => {
-          const existing = await tx.assignment.findUnique({
-            where: { lessonId_studentId: { lessonId, studentId: item.studentId } },
-            select: {
-              id: true,
-              pointsAwarded: true,
-              extraPoints: true,
-              studentId: true,
-              student: {
-                select: { totalPoints: true, email: true, name: true, timeZone: true },
-              },
-              lesson: {
-                select: { title: true, teacher: { select: { name: true } } },
-              },
-            },
-          });
-          if (!existing) return null;
-
-          const pointsToRemove = existing.pointsAwarded ?? 0;
-          if (pointsToRemove > 0) {
-            const currentTotal = existing.student?.totalPoints ?? 0;
-            await tx.user.update({
-              where: { id: existing.studentId },
-              data: { totalPoints: Math.max(0, currentTotal - pointsToRemove) },
-            });
-            await tx.pointTransaction.deleteMany({
-              where: { assignmentId: existing.id },
-            });
-          }
-
-          const updated = await tx.assignment.update({
-            where: { lessonId_studentId: { lessonId, studentId: item.studentId } },
-            data: {
-              assignedAt: new Date(),
-              startDate: parsedStartDate,
-              deadline: parsedDeadline,
-              originalDeadline: parsedDeadline,
-              status: AssignmentStatus.PENDING,
-              score: null,
-              gradedAt: null,
-              studentNotes: null,
-              rating: null,
-              answers: Prisma.DbNull,
-              draftAnswers: Prisma.DbNull,
-              draftStudentNotes: null,
-              draftRating: null,
-              draftUpdatedAt: null,
-              teacherComments: null,
-              teacherAnswerComments: Prisma.DbNull,
-              pointsAwarded: 0,
-              extraPoints: 0,
-              reminderSentAt: null,
-              milestoneNotified: false,
-              notifyOnStartDate: shouldNotifyOnStartDate,
-              pastDueWarningSentAt: null,
-              gradedByTeacher: false,
-              lyricDraftAnswers: Prisma.DbNull,
-              lyricDraftMode: null,
-              lyricDraftReadSwitches: null,
-              lyricDraftUpdatedAt: null,
-            },
-            include: {
-              student: true,
-              lesson: { include: { teacher: true } },
-            },
-          });
-
-          return updated;
-        });
-
-        if (reassigned && shouldNotifyImmediately) {
-          await sendStartAvailabilityEmail(reassigned as AssignmentWithRelations);
-        }
-
-        if (reassigned && reassigned.notifyOnStartDate && reassigned.startDate && reassigned.startDate <= new Date()) {
-          const didSend = await sendStartAvailabilityEmail(reassigned as AssignmentWithRelations);
-          if (didSend) {
-            await prisma.assignment.update({
-              where: { id: reassigned.id },
-              data: { notifyOnStartDate: false },
-            });
-          }
-        }
-      }
-    }
-
-    // Update existing assignments
-    if (assignmentsToUpdate.length > 0) {
-      const existingAssignmentStates = await prisma.assignment.findMany({
-        where: {
-          lessonId,
-          studentId: { in: assignmentsToUpdate.map((item) => item.studentId) },
-        },
-        select: {
-          studentId: true,
-          notifyOnStartDate: true,
-          deadline: true,
-          originalDeadline: true,
-        },
-      });
-      const stateByStudent = new Map(existingAssignmentStates.map((state) => [state.studentId, state]));
-
-      for (const item of assignmentsToUpdate) {
-        const existingState = stateByStudent.get(item.studentId);
-        const previousNotifyState = existingState?.notifyOnStartDate;
-        const shouldNotifyOnStartDate =
-          shouldScheduleStartNotificationsForNewAssignments
-            ? true
-            : disableStartNotifications
-              ? false
-              : previousNotifyState ?? false;
-        const parsedDeadline = new Date(item.deadline);
-        const parsedStartDate = new Date(item.startDate);
-        let originalDeadlineForUpdate: Date | undefined;
-        if (existingState?.originalDeadline) {
-          originalDeadlineForUpdate = existingState.originalDeadline;
-        } else if (existingState && parsedDeadline.getTime() !== existingState.deadline.getTime()) {
-          originalDeadlineForUpdate = existingState.deadline;
-        }
-
-        const updateData: Record<string, any> = {
-          deadline: parsedDeadline,
-          startDate: parsedStartDate,
-          notifyOnStartDate: shouldNotifyOnStartDate,
-        };
-
-        if (originalDeadlineForUpdate) {
-          updateData.originalDeadline = originalDeadlineForUpdate;
-        }
-
-        const updatedAssignment = await prisma.assignment.update({
-          where: { lessonId_studentId: { lessonId, studentId: item.studentId } },
-          data: updateData,
-          include: {
-            student: true,
-            lesson: { include: { teacher: true } },
-          },
-        });
-
-        if (updatedAssignment.notifyOnStartDate && updatedAssignment.startDate && updatedAssignment.startDate <= new Date()) {
-          const didSend = await sendStartAvailabilityEmail(updatedAssignment as AssignmentWithRelations);
-          if (didSend) {
-            await prisma.assignment.update({
-              where: { id: updatedAssignment.id },
-              data: { notifyOnStartDate: false },
-            });
-          }
-        }
-      }
-    }
-
-    return new Response(JSON.stringify({ success: true }), { status: 200 });
+    return Response.json({ success: true });
   } catch (error) {
-    console.error("Failed to update assignments:", error);
-    return new Response(JSON.stringify({ error: "An internal server error occurred" }), { status: 500 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && ['P2002', 'P2034'].includes(error.code)) {
+      return Response.json({ error: 'Assignments have changed. Reload and try again.' }, { status: 409 });
+    }
+    console.error('Failed to update assignments:', error);
+    return Response.json({ error: 'An internal server error occurred' }, { status: 500 });
   }
 }

@@ -1,13 +1,18 @@
 import './globals.css';
 import type { Metadata, Viewport } from 'next';
-import { Sora } from 'next/font/google';
+import localFont from 'next/font/local';
 import Providers from './components/Providers';
 import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import PageContainer from './components/PageContainer';
 import AnalyticsGate from './components/AnalyticsGate';
 
-const sora = Sora({ subsets: ['latin'], variable: '--font-sora', preload: false });
+const sora = localFont({
+  src: '../../node_modules/@fontsource-variable/sora/files/sora-latin-wght-normal.woff2',
+  weight: '100 800',
+  variable: '--font-sora',
+  preload: false,
+});
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://quantifythis.com';
 const googleSiteVerification = process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION;

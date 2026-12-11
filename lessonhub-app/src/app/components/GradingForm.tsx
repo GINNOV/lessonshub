@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
-import { gradeAssignment } from '@/actions/lessonActions';
+import { gradeAssignment } from '@/actions/lessonMutations';
 import { toast } from 'sonner';
 import { CheckSquare, User } from 'lucide-react';
 

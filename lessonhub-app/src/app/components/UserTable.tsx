@@ -11,7 +11,7 @@ import {
   toggleUserSuspension,
   deleteUserByAdmin,
   setAdminPortalAccess,
-} from '@/actions/adminActions';
+} from '@/actions/adminMutations';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -23,14 +23,12 @@ import { User as UserIcon, ShieldCheck, UserCog, Edit, Ban, Trash2, Users, KeySq
 import { cn } from '@/lib/utils';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 
-type SerializableUser = Omit<User, 'defaultLessonPrice' | 'referralRewardPercent' | 'referralRewardMonthlyAmount'> & {
-    defaultLessonPrice: number | null;
-    referralRewardPercent: number | null;
-    referralRewardMonthlyAmount: number | null;
-};
+type TableUser = Pick<User,
+  'id' | 'name' | 'email' | 'role' | 'isPaying' | 'isSuspended' | 'hasAdminPortalAccess'
+>;
 
 interface UserTableProps {
-  users: SerializableUser[];
+  users: TableUser[];
   searchTerm: string;
 }
 

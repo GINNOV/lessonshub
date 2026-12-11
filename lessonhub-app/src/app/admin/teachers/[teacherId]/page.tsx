@@ -14,14 +14,14 @@ async function getTeacher(teacherId: string) {
     return prisma.user.findUnique({ where: { id: teacherId, role: Role.TEACHER } });
 }
 
-export default async function AssignStudentsPage({ params }: { params: { teacherId: string } }) {
+export default async function AssignStudentsPage({ params }: { params: Promise<{ teacherId: string }> }) {
     const session = await auth();
     const hasAdminAccess = session && (session.user.role === Role.ADMIN || session.user.hasAdminPortalAccess);
     if (!hasAdminAccess) {
         redirect("/");
     }
 
-    const { teacherId } = params;
+    const { teacherId } = await params;
     const allUsers = await getAllUsers();
     const allStudents = allUsers.filter(u => u.role === Role.STUDENT);
 

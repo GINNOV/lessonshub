@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { toast } from 'sonner';
-import { updateTeacherPreferences } from '@/actions/teacherActions';
+import { updateTeacherPreferences } from '@/actions/teacherMutations';
 import ManageInstructionBookletsLink from '@/app/components/ManageInstructionBookletsLink';
 
 type SerializableUser = Omit<

@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Role } from "@prisma/client";
-import { stopImpersonation } from "@/actions/adminActions";
+import { stopImpersonation } from "@/actions/adminMutations";
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";

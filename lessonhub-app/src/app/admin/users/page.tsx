@@ -6,7 +6,6 @@ import { auth } from "@/auth";
 import { getAllUsers } from "@/actions/adminActions";
 import UserTable from "@/app/components/UserTable";
 import { Role } from "@prisma/client";
-import { decimalToNullableNumber } from "@/lib/serializers/decimal";
 
 export default async function UserManagementPage({
   searchParams,
@@ -21,11 +20,8 @@ export default async function UserManagementPage({
 
   const users = await getAllUsers();
 
-  const serializableUsers = users.map(user => ({
-    ...user,
-    defaultLessonPrice: decimalToNullableNumber(user.defaultLessonPrice),
-    referralRewardPercent: decimalToNullableNumber(user.referralRewardPercent),
-    referralRewardMonthlyAmount: decimalToNullableNumber(user.referralRewardMonthlyAmount),
+  const tableUsers = users.map(({ id, name, email, role, isPaying, isSuspended, hasAdminPortalAccess }) => ({
+    id, name, email, role, isPaying, isSuspended, hasAdminPortalAccess,
   }));
 
   const params = await searchParams;
@@ -51,7 +47,7 @@ export default async function UserManagementPage({
         </div>
       </div>
       <div className="rounded-xl border border-slate-800/70 bg-slate-900/70 p-6 shadow-xl backdrop-blur">
-        <UserTable users={serializableUsers} searchTerm={searchTerm} />
+        <UserTable users={tableUsers} searchTerm={searchTerm} />
       </div>
     </div>
   );

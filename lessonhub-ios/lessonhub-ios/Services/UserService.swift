@@ -16,7 +16,7 @@ struct UserProfile: Codable {
 }
 
 struct SessionData: Codable {
-    let user: UserProfile
+    let user: UserProfile?
 }
 
 
@@ -35,14 +35,19 @@ class UserService {
         }
 
         let sessionData = try JSONDecoder().decode(SessionData.self, from: data)
-        return sessionData.user
+        guard let user = sessionData.user else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        return user
     }
     
     func logout() async throws {
+        defer { clearSessionCookies() }
         let url = authBaseURL.appendingPathComponent("signout")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("1", forHTTPHeaderField: "X-Auth-Return-Redirect")
         
         let body: [String: Any] = [
             "csrfToken": try await AuthService().getCsrfToken(),
@@ -57,6 +62,16 @@ class UserService {
         }
     }
     
+    private func clearSessionCookies() {
+        let jar = HTTPCookieStorage.shared
+        for cookie in jar.cookies(for: authBaseURL) ?? [] {
+            let name = cookie.name.replacingOccurrences(of: "__Secure-", with: "")
+            if name == "authjs.session-token" || name.hasPrefix("authjs.session-token.") {
+                jar.deleteCookie(cookie)
+            }
+        }
+    }
+
     func getDetailedProfile() async throws -> ProfileUser {
         let (data, response) = try await URLSession.shared.data(from: profileURL)
         

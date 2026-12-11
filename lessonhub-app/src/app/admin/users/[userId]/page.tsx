@@ -10,7 +10,7 @@ import UserProfileTabs from "@/app/components/UserProfileTabs";
 export default async function UserProfilePage({
   params,
 }: {
-  params: { userId: string };
+  params: Promise<{ userId: string }>;
 }) {
   const session = await auth();
   const hasAdminAccess = session && (session.user.role === Role.ADMIN || session.user.hasAdminPortalAccess);
@@ -19,7 +19,7 @@ export default async function UserProfilePage({
   }
 
   const user = await prisma.user.findUnique({
-    where: { id: params.userId },
+    where: { id: (await params).userId },
     include: {
       assignments: {
         include: {
@@ -44,7 +44,7 @@ export default async function UserProfilePage({
   }
 
   const loginEvents = await prisma.loginEvent.findMany({
-    where: { userId: params.userId },
+    where: { userId: (await params).userId },
     orderBy: { createdAt: "desc" },
     take: 3,
     include: {

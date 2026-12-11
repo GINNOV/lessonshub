@@ -24,9 +24,7 @@ import {
   shiftDateKey,
 } from '@/lib/schedulingTimeZone';
 
-export type StudentWithStats = Omit<User, 'defaultLessonPrice'> & {
-  totalPoints: number;
-  defaultLessonPrice: number | null;
+export type StudentWithStats = Pick<User, 'id' | 'name' | 'email'> & {
   currentClassId?: string | null;
   currentClassName?: string | null;
 };

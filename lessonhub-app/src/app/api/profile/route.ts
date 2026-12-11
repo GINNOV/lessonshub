@@ -3,6 +3,7 @@
 import { auth } from "@/auth";
 import { NextResponse, NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { updatedProfileSelect } from "@/lib/profile-select";
 import bcrypt from "bcryptjs";
 import { getStudentStats } from "@/actions/lessonActions";
 
@@ -185,6 +186,7 @@ export async function PATCH(request: NextRequest) {
     const updatedUser = await prisma.user.update({
       where: { id: session.user.id },
       data: dataToUpdate,
+      select: updatedProfileSelect,
     });
 
     return NextResponse.json(updatedUser, { status: 200 });

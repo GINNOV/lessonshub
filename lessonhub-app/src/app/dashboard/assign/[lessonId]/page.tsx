@@ -18,7 +18,7 @@ export default async function AssignPage({ params }: { params: Promise<{ lessonI
   const { lessonId } = await params;
   const lesson = await getLessonById(lessonId);
 
-  if (!lesson) {
+  if (!lesson || lesson.teacherId !== session.user.id) {
     return <div>Lesson not found.</div>;
   }
   
@@ -58,7 +58,7 @@ export default async function AssignPage({ params }: { params: Promise<{ lessonI
         <LessonDifficultyIndicator value={serializableLesson.difficulty} size="md" className="mb-6" />
         <AssignLessonForm 
           lesson={serializableLesson} 
-          students={students as any} 
+          students={students}
           existingAssignments={existingAssignments}
           calendarAssignments={calendarAssignments}
           classes={(classes || []).map((c: any) => ({ id: c.id, name: c.name, isActive: c.isActive }))}

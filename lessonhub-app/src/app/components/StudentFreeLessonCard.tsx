@@ -9,7 +9,7 @@ import { LessonType } from '@prisma/client';
 import { LessonDifficultyIndicator } from '@/app/components/LessonDifficultySelector';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { getInitials } from '@/lib/utils';
-import { startFreeLesson } from '@/actions/lessonActions';
+import { startFreeLesson } from '@/actions/lessonMutations';
 import { toast } from 'sonner';
 
 type FreeLesson = {
