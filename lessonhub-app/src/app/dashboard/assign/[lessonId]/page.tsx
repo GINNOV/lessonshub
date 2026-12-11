@@ -1,7 +1,7 @@
 // file: src/app/dashboard/assign/[lessonId]/page.tsx
 import { auth } from "@/auth";
-import { redirect } from "next/navigation";
-import { getLessonById, getStudentsWithStats } from "@/actions/lessonActions";
+import { notFound, redirect } from "next/navigation";
+import { getStudentsWithStats } from "@/actions/lessonActions";
 import { getClassesForTeacher } from "@/actions/classActions";
 import AssignLessonForm from "@/app/components/AssignLessonForm";
 import { Role } from "@prisma/client";
@@ -11,15 +11,17 @@ import BackButton from "@/app/components/BackButton";
 
 export default async function AssignPage({ params }: { params: Promise<{ lessonId: string }> }) {
   const session = await auth();
-  if (!session || session.user.role !== Role.TEACHER) {
+  if (!session?.user?.id || session.user.role !== Role.TEACHER) {
     redirect("/signin");
   }
 
   const { lessonId } = await params;
-  const lesson = await getLessonById(lessonId);
+  const lesson = await prisma.lesson.findUnique({
+    where: { id: lessonId, teacherId: session.user.id },
+  });
 
   if (!lesson) {
-    return <div>Lesson not found.</div>;
+    notFound();
   }
   
   const serializableLesson = {
@@ -30,7 +32,7 @@ export default async function AssignPage({ params }: { params: Promise<{ lessonI
   
   const [students, existingAssignments, calendarAssignments, classes] = await Promise.all([
     getStudentsWithStats(session.user.id),
-    prisma.assignment.findMany({ where: { lessonId } }),
+    prisma.assignment.findMany({ where: { lessonId, lesson: { teacherId: session.user.id } } }),
     prisma.assignment.findMany({
       where: {
         lesson: { teacherId: session.user.id },
