@@ -127,7 +127,7 @@ curl -X POST https://your-domain.com/api/automation/lessons/multi-choice \
 - Il blocco opzionale `assignment` permette all'automazione di colpire specifici `studentIds`, `classIds`, oppure entrambi.
 - Se `assignment` viene omesso, LessonHub usa il comportamento di auto-assegnazione definito a livello di lezione.
 - `assignment.notificationOption` supporta `immediate`, `on_start_date` oppure `none`.
-- `assignment.reassignExisting` resetta i compiti esistenti per gli studenti selezionati invece di saltarli in silenzio.
+- `assignment.reassignExisting` avvia un nuovo tentativo per ogni studente selezionato che ha già il compito. La riassegnazione azzera il voto e storna i relativi punti. Nelle lezioni News Article azzera anche il conteggio dei tocchi e storna i premi per i tocchi e le penalità di consegna. Acquisti, bonus dei badge e costi delle proroghe restano registrati.
 - `assignment.startDate` e `assignment.deadline` vengono applicati a ogni studente risolto in quella chiamata.
 - Un default pratico è inviare `assignment.classIds` usando `DEFAULT_CLASS_ID` preso da `.env.automation`.
 - Nell'attuale script di test, le lezioni vengono assegnate automaticamente alla classe configurata. Se non è configurato un class id, lo script risolve la classe tramite `GET /api/automation/context` e cerca la classe attiva dell'insegnante chiamata `Fall 2025`.

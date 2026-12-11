@@ -1,11 +1,12 @@
 // file: src/app/api/assignments/route.tsx
 import { auth } from "@/auth";
-import { AssignmentStatus, Prisma, Role } from "@prisma/client";
+import { Prisma, Role } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { createButton } from "@/lib/email-templates";
 import { sendEmail } from "@/lib/email-templates.server";
 import { getImmediateStartStudentIds } from "@/lib/assignmentNotifications";
 import { lockTeacherLesson } from "@/lib/teacherLessonLock";
+import { reassignAssignment } from "@/lib/reassignAssignment";
 
 type AssignmentRequestPayload = {
   studentId: string;
@@ -126,59 +127,23 @@ export async function PATCH(req: Request) {
         }
       }
 
-      for (const item of assignmentsToReassign) {
-        const where = { lessonId_studentId: { lessonId, studentId: item.studentId } };
-        const existing = await tx.assignment.findUnique({
-          where,
-          select: { id: true, studentId: true, pointsAwarded: true, student: { select: { totalPoints: true } } },
+      // Take student balance locks in the same order as automation batches.
+      for (const item of assignmentsToReassign.sort((a, b) => a.studentId.localeCompare(b.studentId))) {
+        const reassigned = await reassignAssignment(tx, {
+          lessonId,
+          studentId: item.studentId,
+          assignedAt: now,
+          startDate: new Date(item.startDate),
+          deadline: new Date(item.deadline),
+          notifyOnStartDate,
         });
-        if (!existing) continue;
-
-        const pointsToRemove = existing.pointsAwarded ?? 0;
-        if (pointsToRemove > 0) {
-          const currentTotal = existing.student?.totalPoints ?? 0;
-          await tx.user.update({
-            where: { id: existing.studentId },
-            data: { totalPoints: Math.max(0, currentTotal - pointsToRemove) },
-          });
-          await tx.pointTransaction.deleteMany({ where: { assignmentId: existing.id } });
-        }
-
-        const reassigned = await tx.assignment.update({
-          where,
-          data: {
-            assignedAt: now,
-            startDate: new Date(item.startDate),
-            deadline: new Date(item.deadline),
-            originalDeadline: new Date(item.deadline),
-            status: AssignmentStatus.PENDING,
-            score: null,
-            gradedAt: null,
-            studentNotes: null,
-            rating: null,
-            answers: Prisma.DbNull,
-            draftAnswers: Prisma.DbNull,
-            draftStudentNotes: null,
-            draftRating: null,
-            draftUpdatedAt: null,
-            teacherComments: null,
-            teacherAnswerComments: Prisma.DbNull,
-            pointsAwarded: 0,
-            extraPoints: 0,
-            reminderSentAt: null,
-            milestoneNotified: false,
-            notifyOnStartDate,
-            pastDueWarningSentAt: null,
-            gradedByTeacher: false,
-            lyricDraftAnswers: Prisma.DbNull,
-            lyricDraftMode: null,
-            lyricDraftReadSwitches: null,
-            lyricDraftUpdatedAt: null,
-          },
-          include: notificationRelations,
-        });
+        if (!reassigned) continue;
         if (notifyImmediately || (reassigned.notifyOnStartDate && reassigned.startDate <= now)) {
-          notifications.push({ assignment: reassigned, clearStartNotification: reassigned.notifyOnStartDate });
+          const assignment = await tx.assignment.findUniqueOrThrow({
+            where: { id: reassigned.id },
+            include: notificationRelations,
+          });
+          notifications.push({ assignment, clearStartNotification: reassigned.notifyOnStartDate });
         }
       }
 

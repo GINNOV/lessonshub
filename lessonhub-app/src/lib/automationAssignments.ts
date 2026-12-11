@@ -1,9 +1,9 @@
-import { AssignmentStatus, Prisma } from '@prisma/client'
-
 import prisma from '@/lib/prisma'
 import { createButton } from '@/lib/email-templates'
 import { sendEmail } from '@/lib/email-templates.server'
 import { getImmediateStartStudentIds } from '@/lib/assignmentNotifications'
+import { reassignAssignment } from '@/lib/reassignAssignment'
+import { lockTeacherLesson } from '@/lib/teacherLessonLock'
 import type { AutomationNotificationOption, ParsedAutomationAssignmentPayload } from '@/lib/automationAssignmentPayload'
 
 type TeacherOwner = {
@@ -150,97 +150,37 @@ export async function applyAutomationAssignments({
   const deadline = assignment.deadline ?? defaultDeadlineFrom(startDate)
   const notifyOnStartDate = shouldNotifyOnStartDate(assignment.notificationOption)
 
-  const existingAssignments = await prisma.assignment.findMany({
-    where: {
-      lessonId,
-      studentId: { in: targetedStudents.map((student) => student.id) },
-    },
-    select: {
-      id: true,
-      studentId: true,
-      pointsAwarded: true,
-      deadline: true,
-      originalDeadline: true,
-      notifyOnStartDate: true,
-      student: {
-        select: { totalPoints: true },
-      },
-    },
-  })
-  const existingByStudentId = new Map(existingAssignments.map((assignment) => [assignment.studentId, assignment]))
-
-  const createdStudentIds: string[] = []
-  const reassignedStudentIds: string[] = []
-
-  for (const student of targetedStudents) {
-    const existing = existingByStudentId.get(student.id)
-    if (!existing) {
-      await prisma.assignment.create({
-        data: {
-          lessonId,
-          studentId: student.id,
-          startDate,
-          deadline,
-          originalDeadline: deadline,
-          notifyOnStartDate,
-        },
-      })
-      createdStudentIds.push(student.id)
-      continue
+  const changes = await prisma.$transaction(async (tx) => {
+    if (!(await lockTeacherLesson(tx, lessonId, teacher.id))) {
+      throw new Error('Lesson not found for this teacher.')
     }
 
-    if (!assignment.reassignExisting) {
-      continue
-    }
-
-    const pointsToRemove = existing.pointsAwarded ?? 0
-    await prisma.$transaction(async (tx) => {
-      if (pointsToRemove > 0) {
-        const currentTotal = existing.student?.totalPoints ?? 0
-        await tx.user.update({
-          where: { id: student.id },
-          data: { totalPoints: Math.max(0, currentTotal - pointsToRemove) },
-        })
-        await tx.pointTransaction.deleteMany({
-          where: { assignmentId: existing.id },
-        })
-      }
-
-      await tx.assignment.update({
-        where: { lessonId_studentId: { lessonId, studentId: student.id } },
-        data: {
-          assignedAt: new Date(),
-          startDate,
-          deadline,
-          originalDeadline: deadline,
-          status: AssignmentStatus.PENDING,
-          score: null,
-          gradedAt: null,
-          studentNotes: null,
-          rating: null,
-          answers: Prisma.DbNull,
-          draftAnswers: Prisma.DbNull,
-          draftStudentNotes: null,
-          draftRating: null,
-          draftUpdatedAt: null,
-          teacherComments: null,
-          teacherAnswerComments: Prisma.DbNull,
-          pointsAwarded: 0,
-          extraPoints: 0,
-          reminderSentAt: null,
-          milestoneNotified: false,
-          notifyOnStartDate,
-          pastDueWarningSentAt: null,
-          gradedByTeacher: false,
-          lyricDraftAnswers: Prisma.DbNull,
-          lyricDraftMode: null,
-          lyricDraftReadSwitches: null,
-          lyricDraftUpdatedAt: null,
-        },
-      })
+    const existing = await tx.assignment.findMany({
+      where: { lessonId, studentId: { in: targetedStudents.map(({ id }) => id) } },
+      select: { studentId: true },
     })
-    reassignedStudentIds.push(student.id)
-  }
+    const existingStudentIds = new Set(existing.map(({ studentId }) => studentId))
+    const createdStudentIds: string[] = []
+    const reassignedStudentIds: string[] = []
+
+    for (const { id: studentId } of targetedStudents.sort((a, b) => a.id.localeCompare(b.id))) {
+      if (!existingStudentIds.has(studentId)) {
+        await tx.assignment.create({
+          data: { lessonId, studentId, startDate, deadline, originalDeadline: deadline, notifyOnStartDate },
+        })
+        createdStudentIds.push(studentId)
+      } else if (assignment.reassignExisting) {
+        const reassigned = await reassignAssignment(tx, {
+          lessonId, studentId, assignedAt: new Date(), startDate, deadline, notifyOnStartDate,
+        })
+        if (reassigned) reassignedStudentIds.push(studentId)
+      }
+    }
+
+    return { createdStudentIds, reassignedStudentIds }
+  }, { timeout: 30_000 })
+
+  const { createdStudentIds, reassignedStudentIds } = changes
 
   const assignedStudentIds = assignment.reassignExisting
     ? [...createdStudentIds, ...reassignedStudentIds]

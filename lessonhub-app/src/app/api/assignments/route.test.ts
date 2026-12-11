@@ -1,22 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PATCH } from "./route";
 
-const { tx, transaction, sendEmail } = vi.hoisted(() => ({
+const { tx, transaction, sendEmail, reassignAssignment } = vi.hoisted(() => ({
   tx: {
     $queryRaw: vi.fn(),
     assignment: {
       createMany: vi.fn(),
       deleteMany: vi.fn(),
       findMany: vi.fn(),
-      findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
-    user: { update: vi.fn() },
-    pointTransaction: { deleteMany: vi.fn() },
   },
   transaction: vi.fn(),
   sendEmail: vi.fn(),
+  reassignAssignment: vi.fn(),
 }));
 
 vi.mock("@/auth", () => ({
@@ -24,6 +22,7 @@ vi.mock("@/auth", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({ default: { $transaction: transaction } }));
 vi.mock("@/lib/email-templates.server", () => ({ sendEmail }));
+vi.mock("@/lib/reassignAssignment", () => ({ reassignAssignment }));
 
 const startDate = "2026-12-11T09:00:00Z";
 const deadline = "2026-12-12T09:00:00Z";
@@ -102,6 +101,7 @@ describe("assignment PATCH ownership", () => {
     expect(tx.assignment.deleteMany).not.toHaveBeenCalled();
     expect(tx.assignment.createMany).not.toHaveBeenCalled();
     expect(tx.assignment.update).not.toHaveBeenCalled();
+    expect(reassignAssignment).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
@@ -125,7 +125,7 @@ describe("assignment PATCH ownership", () => {
   });
 
   it("lets the owner update and reassign existing students without a current roster link", async () => {
-    tx.assignment.findUnique.mockResolvedValue({ id: "existing", pointsAwarded: 0 });
+    reassignAssignment.mockResolvedValue({ id: "existing", notifyOnStartDate: false });
     tx.assignment.findMany.mockResolvedValue([]);
     tx.assignment.update.mockResolvedValue({ notifyOnStartDate: false });
 
@@ -138,12 +138,13 @@ describe("assignment PATCH ownership", () => {
     expect(response.status).toBe(200);
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(transaction).toHaveBeenCalledTimes(1);
-    expect(tx.assignment.update).toHaveBeenCalledTimes(2);
-    for (const studentId of ["past-student-a", "past-student-b"]) {
-      expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
-        where: { lessonId_studentId: { lessonId: "own-lesson", studentId } },
-      }));
-    }
+    expect(tx.assignment.update).toHaveBeenCalledOnce();
+    expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { lessonId_studentId: { lessonId: "own-lesson", studentId: "past-student-a" } },
+    }));
+    expect(reassignAssignment).toHaveBeenCalledWith(tx, expect.objectContaining({
+      lessonId: "own-lesson", studentId: "past-student-b",
+    }));
   });
 
   it.each([{ stillOwner: true }, { stillOwner: false }])("sends start notifications after commit and checks ownership before clearing the flag ($stillOwner)", async ({ stillOwner }) => {

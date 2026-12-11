@@ -127,7 +127,7 @@ curl -X POST https://your-domain.com/api/automation/lessons/multi-choice \
 - The optional `assignment` block lets automation target specific `studentIds`, `classIds`, or both.
 - If `assignment` is omitted, LessonHub falls back to the lesson-level auto-assignment behavior.
 - `assignment.notificationOption` supports `immediate`, `on_start_date`, or `none`.
-- `assignment.reassignExisting` resets existing assignments for the targeted students instead of silently skipping them.
+- `assignment.reassignExisting` starts a fresh attempt for each targeted student who already has the assignment. Reassignment clears the grade and reverses its points. For News Article lessons, it also resets the tap count and reverses tap rewards and submission penalties. Purchases, badge bonuses, and extension charges stay on record.
 - `assignment.startDate` and `assignment.deadline` apply to every resolved student in that automation call.
 - A practical default is to send `assignment.classIds` using `DEFAULT_CLASS_ID` from `.env.automation`.
 - In the current test script, lessons are assigned to the configured class automatically. If no class id is configured, the script resolves the class through `GET /api/automation/context` and looks for the teacher's active class named `Fall 2025`.
