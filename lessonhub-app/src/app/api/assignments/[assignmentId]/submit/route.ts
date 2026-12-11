@@ -29,6 +29,7 @@ export async function POST(
     select: {
       lesson: { select: { type: true } },
       deadline: true,
+      startDate: true,
       status: true,
     },
   });
@@ -43,7 +44,7 @@ export async function POST(
   if (!validation.ok) {
     return new NextResponse(
       JSON.stringify({ error: validation.error }),
-      { status: validation.reason === 'deadline' ? 403 : 400 }
+      { status: validation.reason === 'status' ? 400 : 403 }
     );
   }
 

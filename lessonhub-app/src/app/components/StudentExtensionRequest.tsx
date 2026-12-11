@@ -2,7 +2,7 @@
 
 import { useTransition } from 'react';
 import { useRouter } from 'next/navigation';
-import { requestStudentExtension } from '@/actions/lessonActions';
+import { requestStudentExtension } from '@/actions/lessonMutations';
 import { Button } from '@/components/ui/button';
 import { Clock, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';

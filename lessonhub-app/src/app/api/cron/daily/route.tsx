@@ -1,6 +1,6 @@
 // file: src/app/api/cron/daily/route.tsx
 import { NextRequest, NextResponse } from 'next/server';
-import { failExpiredAssignments, sendDeadlineReminders, sendStartDateNotifications, sendWeeklySummaries } from '@/actions/cronActions';
+import { sendDeadlineReminders, sendWeeklySummaries } from '@/actions/cronActions';
 import { runDailyLessonAutomations } from '@/lib/dailyLessonAutomation';
 import { isAuthorizedCronRequest } from '@/lib/cronAuth';
 
@@ -10,21 +10,16 @@ export async function GET(request: NextRequest) {
   }
 
   try {
-    // We can run these in parallel as they don't depend on each other
-    const [remindersResult, startDateResult, weeklyResult, failExpiredResult, dailyLessonAutomationResult] = await Promise.all([
+    const [remindersResult, weeklyResult, dailyLessonAutomationResult] = await Promise.all([
       sendDeadlineReminders(),
-      sendStartDateNotifications(),
       sendWeeklySummaries(),
-      failExpiredAssignments(),
       runDailyLessonAutomations(),
     ]);
     
     return NextResponse.json({
       ok: true,
       remindersResult,
-      startDateResult,
       weeklyResult,
-      failExpiredResult,
       dailyLessonAutomationResult,
     });
   } catch (error) {

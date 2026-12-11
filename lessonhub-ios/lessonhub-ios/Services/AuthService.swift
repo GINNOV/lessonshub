@@ -14,14 +14,16 @@ struct LoginRequest: Encodable {
     let password: String
     let csrfToken: String
     let callbackUrl: String = "/"
-    let json: Bool = true
-    let redirect: Bool = false
 }
 
 struct CsrfResponse: Codable {
     let csrfToken: String
 }
 
+
+private struct AuthRedirect: Decodable {
+    let url: String
+}
 
 // MARK: - AuthService
 
@@ -49,19 +51,24 @@ class AuthService {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("1", forHTTPHeaderField: "X-Auth-Return-Redirect")
         
         let loginRequest = LoginRequest(email: email, password: password, csrfToken: csrfToken)
         request.httpBody = try JSONEncoder().encode(loginRequest)
 
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let httpResponse = response as? HTTPURLResponse,
               (200...299).contains(httpResponse.statusCode) else {
             throw URLError(.badServerResponse)
         }
 
-        // Handle the response data if necessary
-        // For example, you might want to decode a user object from the response
-        print("Login successful")
+        let result = try JSONDecoder().decode(AuthRedirect.self, from: data)
+        let redirect = URLComponents(string: result.url)
+        guard let redirect, redirect.queryItems?.contains(where: { $0.name == "error" }) != true else {
+            throw URLError(.userAuthenticationRequired)
+        }
+
+        _ = try await UserService().getProfile()
     }
 }

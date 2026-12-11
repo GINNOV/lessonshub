@@ -237,8 +237,7 @@ export default function FlashcardCreator({ lesson, teacherPreferences, instructi
     setFeedLoading(true);
     setFeedError(null);
     try {
-      const defaultFeed = 'https://feeds.soundcloud.com/users/soundcloud:users:1601932527/sounds.rss';
-      const res = await fetch(`/api/soundcloud/feed?url=${encodeURIComponent(defaultFeed)}`);
+      const res = await fetch('/api/soundcloud/feed');
       if (!res.ok) throw new Error('Failed to load SoundCloud feed');
       const data = await res.json();
       const items = Array.isArray(data.items) ? data.items : [];

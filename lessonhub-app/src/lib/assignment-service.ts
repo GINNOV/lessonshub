@@ -1,4 +1,4 @@
-import { Prisma, PointReason } from '@prisma/client'
+import { AssignmentStatus, LessonType, Prisma, PointReason } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { validateAssignmentForSubmission } from '@/lib/assignmentValidation'
 import { revalidateStudentAssignmentViews } from '@/lib/cache-tags'
@@ -9,9 +9,9 @@ export async function findStudentAssignment<T extends Prisma.AssignmentFindFirst
   args?: T
 ): Promise<Prisma.AssignmentGetPayload<T> | null> {
   const where = {
+    ...args?.where,
     id: assignmentId,
     studentId,
-    ...((args as { where?: Prisma.AssignmentWhereInput } | undefined)?.where ?? {}),
   }
   const { where: _ignoredWhere, ...rest } = args ?? {}
 
@@ -21,71 +21,50 @@ export async function findStudentAssignment<T extends Prisma.AssignmentFindFirst
   } as Prisma.AssignmentFindFirstArgs) as Promise<Prisma.AssignmentGetPayload<T> | null>
 }
 
-export function assertAssignmentEditable(
-  assignment: { status: string } | null
-): { ok: true } | { ok: false; error: string } {
+export function assertAssignmentSubmittable(
+  assignment: Parameters<typeof validateAssignmentForSubmission>[0] | null
+) {
   if (!assignment) {
-    return { ok: false, error: 'Assignment not found or unauthorized.' }
+    return { ok: false, error: 'Assignment not found or unauthorized.', reason: 'status' } as const
   }
-
-  if (assignment.status !== 'PENDING') {
-    return { ok: false, error: 'Assignment can no longer be edited.' }
-  }
-
-  return { ok: true }
+  return validateAssignmentForSubmission(assignment)
 }
 
-export function assertAssignmentSubmittable(
-  assignment: { status: unknown; deadline: unknown } | null
-): { ok: true } | { ok: false; error: string; reason?: 'deadline' | 'status' } {
-  if (!assignment) {
-    return { ok: false, error: 'Assignment not found or unauthorized.' }
+export function assignmentSubmissionWhere(id: string, studentId: string) {
+  const now = new Date()
+  return {
+    id,
+    studentId,
+    status: AssignmentStatus.PENDING,
+    startDate: { lte: now },
+    deadline: { gte: now },
   }
-
-  const validation = validateAssignmentForSubmission({
-    status: assignment.status as never,
-    deadline: assignment.deadline as never,
-  })
-
-  if (!validation.ok) {
-    return { ok: false, error: validation.error, reason: validation.reason }
-  }
-
-  return { ok: true }
 }
 
 type SaveDraftParams = {
   assignmentId: string
   studentId: string
+  lessonType: LessonType
   data: Prisma.AssignmentUpdateInput
 }
 
-export async function saveAssignmentDraft({ assignmentId, studentId, data }: SaveDraftParams) {
-  const assignment = await findStudentAssignment(studentId, assignmentId, {
-    select: {
-      id: true,
-      status: true,
-      lessonId: true,
+export async function saveAssignmentDraft({ assignmentId, studentId, lessonType, data }: SaveDraftParams) {
+  const assignment = await prisma.assignment.update({
+    where: {
+      ...assignmentSubmissionWhere(assignmentId, studentId),
+      lesson: { type: lessonType },
     },
-  })
-
-  const editable = assertAssignmentEditable(assignment)
-  if (!editable.ok) {
-    return { success: false, error: editable.error }
-  }
-
-  await prisma.assignment.update({
-    where: { id: assignmentId },
     data,
+    select: { lessonId: true },
   })
 
   revalidateStudentAssignmentViews({
     assignmentId,
     studentId,
-    lessonId: assignment?.lessonId ?? null,
+    lessonId: assignment.lessonId,
   })
 
-  return { success: true }
+  return { success: true } as const
 }
 
 type RecordPointsDeltaParams = {

@@ -1,6 +1,4 @@
 // file: src/actions/adminActions.ts
-'use server';
-
 import prisma from "@/lib/prisma";
 import { AutomationJobKind, Role, BadgeCategory, Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
@@ -68,7 +66,7 @@ export async function getAllTeachers() {
 export async function updateUserRole(userId: string, newRole: Role) {
   const session = await auth();
   if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
-    return { success: false, error: "Unauthorized" };
+    return { success: false, error: 'Unauthorized' };
   }
 
   try {
@@ -501,6 +499,11 @@ export async function updateEmailTemplate(
   name: string,
   data: { subject?: string; body?: string; buttonColor?: string; description?: string; category?: string },
 ) {
+    const session = await auth();
+    if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     try {
         await prisma.emailTemplate.update({
             where: { name },
@@ -550,7 +553,7 @@ export async function getAllLessons() {
 export async function reassignLesson(lessonId: string, newTeacherId: string | null) {
     const session = await auth();
     if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
-        return { success: false, error: 'Unauthorized' };
+      return { success: false, error: 'Unauthorized' };
     }
 
     try {
@@ -573,6 +576,11 @@ export async function reassignLesson(lessonId: string, newTeacherId: string | nu
  * @returns An object indicating success or failure.
  */
 export async function sendTestEmail(templateName: string, testEmail: string) {
+    const session = await auth();
+    if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     try {
         await sendEmail({
             to: testEmail,
@@ -670,7 +678,7 @@ export async function getAssignedTeachers(studentId: string) {
 export async function assignStudentsToTeacher(teacherId: string, studentIds: string[]) {
     const session = await auth();
     if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
-        return { success: false, error: "Unauthorized" };
+      return { success: false, error: 'Unauthorized' };
     }
 
     try {
@@ -1034,7 +1042,15 @@ export async function signOutAllUsers() {
     }
 
     try {
-        await prisma.session.deleteMany();
+        const sessionsValidAfter = new Date();
+        await prisma.$transaction([
+          prisma.appConfig.upsert({
+            where: { id: 1 },
+            create: { sessionsValidAfter },
+            update: { sessionsValidAfter },
+          }),
+          prisma.session.deleteMany(),
+        ]);
         return { success: true };
     } catch (error) {
         console.error("Failed to sign out all users:", error);

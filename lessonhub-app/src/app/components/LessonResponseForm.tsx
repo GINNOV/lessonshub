@@ -6,7 +6,7 @@ import { Assignment, Lesson } from '@prisma/client';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
-import { submitStandardAssignment, saveStandardAssignmentDraft } from '@/actions/lessonActions';
+import { submitStandardAssignment, saveStandardAssignmentDraft } from '@/actions/lessonMutations';
 import { toast } from 'sonner';
 import { useRouter } from 'next/navigation';
 import Rating from './Rating';

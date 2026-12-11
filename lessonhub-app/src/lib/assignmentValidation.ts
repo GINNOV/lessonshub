@@ -3,11 +3,12 @@ import { AssignmentStatus } from "@prisma/client";
 
 type SubmissionValidationResult =
   | { ok: true }
-  | { ok: false; error: string; reason: "status" | "deadline" };
+  | { ok: false; error: string; reason: "status" | "deadline" | "startDate" };
 
 export function validateAssignmentForSubmission(assignment: {
   status: AssignmentStatus;
   deadline: Date;
+  startDate?: Date;
 }): SubmissionValidationResult {
   if (assignment.status !== AssignmentStatus.PENDING) {
     return {
@@ -16,7 +17,15 @@ export function validateAssignmentForSubmission(assignment: {
       reason: "status",
     };
   }
-  if (new Date() > new Date(assignment.deadline)) {
+  const now = new Date();
+  if (assignment.startDate && now < assignment.startDate) {
+    return {
+      ok: false,
+      error: "This assignment is not available yet.",
+      reason: "startDate",
+    };
+  }
+  if (now > assignment.deadline) {
     return {
       ok: false,
       error: "The deadline for this assignment has passed.",

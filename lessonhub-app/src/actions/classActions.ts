@@ -36,7 +36,7 @@ export async function getClassesForTeacher() {
     // Gracefully handle environments where the Class table hasn't been migrated yet
     const code = error?.code as string | undefined;
     const msg = typeof error?.message === 'string' ? error.message : '';
-    if (code === 'P2021' || ('does not exist' in msg)) {
+    if (code === 'P2021' || msg.includes('does not exist')) {
       console.warn('Classes feature not yet migrated (missing table). Returning empty list.');
       return [];
     }

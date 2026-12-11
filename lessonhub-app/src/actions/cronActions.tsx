@@ -1,6 +1,4 @@
 // file: src/actions/cronActions.tsx
-'use server';
-
 import prisma from "@/lib/prisma";
 import { AssignmentStatus, LessonType, Role } from "@prisma/client";
 import { getEmailTemplateByName } from '@/actions/adminActions';
@@ -159,6 +157,7 @@ export async function sendDeadlineReminders() {
     return { success: false, message: "Reminder email template not found." };
   }
 
+  let count = 0;
   for (const assignment of assignments) {
       if (assignment.student.email && assignment.lesson.teacher) {
           const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
@@ -169,7 +168,7 @@ export async function sendDeadlineReminders() {
           } catch {
             deadlineStr = new Date(assignment.deadline).toLocaleString();
           }
-          await sendEmail({
+          const delivered = await sendEmail({
             to: assignment.student.email,
             templateName: 'reminder',
             data: {
@@ -180,13 +179,15 @@ export async function sendDeadlineReminders() {
               button: createButton('Complete Lesson', assignmentUrl, template.buttonColor || undefined),
             }
           });
+      if (!delivered) continue;
       await prisma.assignment.update({
         where: { id: assignment.id },
         data: { reminderSentAt: new Date() },
       });
+      count++;
     }
   }
-  return { success: true, message: `Sent ${assignments.length} reminders.` };
+  return { success: true, message: `Sent ${count} reminders.` };
 }
 
 
@@ -199,6 +200,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
       status: AssignmentStatus.PENDING,
       notifyOnStartDate: true,
       startDate: { lte: windowEnd },
+      deadline: { gte: now },
       // Avoid emailing students who are marked as taking a break.
       student: { isTakingBreak: false },
     },
@@ -232,7 +234,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
       } catch {
         deadlineStr = new Date(assignment.deadline).toLocaleString();
       }
-      await sendEmail({
+      const delivered = await sendEmail({
         to: assignment.student.email,
         templateName: 'new_assignment',
         data: {
@@ -243,6 +245,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
           button: createButton('Start Lesson', assignmentUrl, template.buttonColor || undefined),
         },
       });
+      if (!delivered) continue;
       notifiedIds.push(assignment.id);
       count++;
     }

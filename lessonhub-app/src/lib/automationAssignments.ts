@@ -40,7 +40,7 @@ async function sendAssignmentEmail(args: {
   deadline: Date
 }) {
   const assignmentUrl = `${process.env.AUTH_URL}/assignments/${args.assignmentId}`
-  await sendEmail({
+  return sendEmail({
     to: args.studentEmail,
     templateName: 'new_assignment',
     data: {
@@ -301,7 +301,7 @@ export async function applyAutomationAssignments({
       const student = studentMap.get(studentId)
       const createdAssignment = assignmentByStudentId.get(studentId)
       if (!student?.email || !createdAssignment) continue
-      await sendAssignmentEmail({
+      const delivered = await sendAssignmentEmail({
         assignmentId: createdAssignment.id,
         studentEmail: student.email,
         studentName: student.name,
@@ -310,8 +310,9 @@ export async function applyAutomationAssignments({
         teacherName: teacher.name,
         deadline: createdAssignment.deadline,
       })
-      await prisma.assignment.update({
-        where: { id: createdAssignment.id },
+      if (!delivered) continue;
+      await prisma.assignment.updateMany({
+        where: { id: createdAssignment.id, startDate: createdAssignment.startDate, notifyOnStartDate: true },
         data: { notifyOnStartDate: false },
       })
     }

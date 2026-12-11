@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { User, Assignment, LessonType } from '@prisma/client';
 import { Button } from '@/components/ui/button';
-import { reassignLesson } from '@/actions/adminActions';
+import { reassignLesson } from '@/actions/adminMutations';
 import {
   DropdownMenu,
   DropdownMenuContent,

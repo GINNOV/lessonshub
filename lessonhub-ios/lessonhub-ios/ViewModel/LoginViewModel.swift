@@ -24,7 +24,10 @@ class LoginViewModel: ObservableObject {
     }
     
     func login(authManager: AuthenticationManager) {
+        guard !isLoading else { return }
         isLoading = true
+        let email = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = password
         errorMessage = nil
 
         Task {
@@ -32,7 +35,7 @@ class LoginViewModel: ObservableObject {
                 try await authService.login(email: email, password: password)
                 rememberEmail(email)
                 authManager.login()
-                print("Login successful from ViewModel")
+                self.password = ""
             } catch {
                 errorMessage = "Login failed. Please check your credentials."
                 print("Login error: \(error)")

@@ -1,13 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import Image from 'next/image';
 import { CheckCircle2, Sparkles } from 'lucide-react';
-import { POINT_TO_EURO_RATE } from '@/lib/points';
+import { flipperScore, type FlipperSelection, type GameEventResult } from '@/lib/game-scoring';
 import { cn } from '@/lib/utils';
 
-const PENALTY_PER_ATTEMPT = 5;
-const ATTEMPT_REWARDS = [10, 5, 1];
 const FLIP_BACK_DELAY_MS = 3000;
 
 export type FlipperTile = {
@@ -38,12 +36,10 @@ const shuffle = <T,>(items: T[]) => {
   return copy;
 };
 
-const getEurosDelta = (attempts: number, threshold: number) => {
-  if (attempts <= 0 || !Number.isFinite(attempts)) return 0;
-  if (attempts === 1) return ATTEMPT_REWARDS[0];
-  if (attempts === 2) return ATTEMPT_REWARDS[1];
-  if (attempts <= threshold) return ATTEMPT_REWARDS[2];
-  return -PENALTY_PER_ATTEMPT * (attempts - threshold);
+type PendingPair = {
+  runId: string;
+  sequence: number;
+  cards: [FlipperSelection, FlipperSelection];
 };
 
 export default function FlipperGame({
@@ -65,7 +61,10 @@ export default function FlipperGame({
   const [euros, setEuros] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [completed, setCompleted] = useState(false);
-  const completionSentRef = useRef(false);
+  const runIdRef = useRef<string | null>(null);
+  const sequenceRef = useRef(0);
+  const pendingPairs = useRef<PendingPair[]>([]);
+  const isSending = useRef(false);
   const timeoutRef = useRef<number | null>(null);
 
   const threshold = Math.max(3, attemptsBeforePenalty || 3);
@@ -111,8 +110,7 @@ export default function FlipperGame({
   }, []);
 
   const applyLocalScore = (attemptsCount: number, word: string) => {
-    const eurosDelta = getEurosDelta(attemptsCount, threshold);
-    const pointsDelta = Math.round(eurosDelta / POINT_TO_EURO_RATE);
+    const { eurosDelta, pointsDelta } = flipperScore(attemptsCount, threshold);
     setEuros((prev) => prev + eurosDelta);
     setPoints((prev) => prev + pointsDelta);
     setMessage(
@@ -123,47 +121,41 @@ export default function FlipperGame({
     return { eurosDelta, pointsDelta };
   };
 
-  const recordMatch = async (attemptsCount: number, word: string) => {
-    if (!assignmentId) {
-      return applyLocalScore(attemptsCount, word);
-    }
-
+  const sendPairs = async () => {
+    if (!assignmentId || isSending.current) return;
+    isSending.current = true;
     try {
-      const response = await fetch(`/api/assignments/${assignmentId}/flipper`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ attempts: attemptsCount, word }),
-      });
-      if (!response.ok) {
-        const payload = await response.json().catch(() => null);
-        throw new Error(payload?.error || 'Unable to record match.');
+      while (pendingPairs.current.length) {
+        const pair = pendingPairs.current[0];
+        const send = () => fetch(`/api/assignments/${assignmentId}/flipper`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(pair),
+        });
+        // A lost response can be retried with the same run and sequence.
+        let response = await send().catch(() => null);
+        if (!response || response.status >= 500) response = await send();
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null);
+          throw new Error(payload?.error || 'Unable to record turn.');
+        }
+        const result: GameEventResult = await response.json();
+        pendingPairs.current.shift();
+        if (!result.correct) continue;
+
+        const { eurosDelta, pointsDelta, credited } = result;
+        setEuros(prev => prev + eurosDelta);
+        setPoints(prev => prev + pointsDelta);
+        setMessage(credited
+          ? eurosDelta >= 0 ? `Match found! +€${eurosDelta}` : `Match found — penalty €${Math.abs(eurosDelta)}`
+          : 'Match found! Practice score added to this run.');
       }
-      const payload = await response.json();
-      const eurosDelta = Number(payload?.eurosDelta ?? 0);
-      const pointsDelta = Number(payload?.pointsDelta ?? 0);
-      setEuros((prev) => prev + eurosDelta);
-      setPoints((prev) => prev + pointsDelta);
-      setMessage(
-        eurosDelta >= 0
-          ? `Match found! +€${eurosDelta}`
-          : `Match found — penalty €${Math.abs(eurosDelta)}`,
-      );
-      return { eurosDelta, pointsDelta };
     } catch (error) {
-      setMessage((error as Error).message);
-      return null;
+      setMessage(error instanceof Error ? error.message : 'Unable to record turn.');
+    } finally {
+      isSending.current = false;
     }
   };
-
-  const sendCompletion = useCallback(async () => {
-    if (!assignmentId || completionSentRef.current) return;
-    completionSentRef.current = true;
-    await fetch(`/api/assignments/${assignmentId}/flipper/complete`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    }).catch(() => {});
-  }, [assignmentId]);
 
   const handleFlip = (card: FlipperCard) => {
     if (isResolving) return;
@@ -179,9 +171,22 @@ export default function FlipperGame({
       setAttempts(nextAttempts);
       attemptsRef.current = nextAttempts;
 
+      if (assignmentId) {
+        runIdRef.current ??= crypto.randomUUID();
+        pendingPairs.current.push({
+          runId: runIdRef.current,
+          sequence: sequenceRef.current++,
+          cards: [
+            { tileId: first.tileId, side: first.type },
+            { tileId: second.tileId, side: second.type },
+          ],
+        });
+        void sendPairs();
+      }
+
       if (first.tileId === second.tileId) {
         setIsResolving(true);
-        recordMatch(nextAttempts, first.word);
+        if (!assignmentId) applyLocalScore(nextAttempts, first.word);
         setMatchedTileIds((prev) => new Set([...prev, first.tileId]));
         setAttempts(0);
         attemptsRef.current = 0;
@@ -202,9 +207,8 @@ export default function FlipperGame({
   useEffect(() => {
     if (matchedTileIds.size && matchedTileIds.size === tiles.length) {
       setCompleted(true);
-      sendCompletion();
     }
-  }, [matchedTileIds, tiles.length, sendCompletion]);
+  }, [matchedTileIds, tiles.length]);
 
   return (
     <div className="space-y-6">
@@ -318,7 +322,6 @@ export default function FlipperGame({
             attemptsRef.current = 0;
             setMessage(null);
             setCompleted(false);
-            completionSentRef.current = false;
           }}>
             Shuffle
           </ButtonGhost>

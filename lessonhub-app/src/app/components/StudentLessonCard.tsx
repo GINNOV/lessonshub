@@ -14,7 +14,7 @@ import LocaleDate from '@/app/components/LocaleDate';
 import { Button } from '@/components/ui/button';
 import { Share2, Users, RotateCw, Store } from 'lucide-react';
 import { toast } from 'sonner';
-import { ensureLessonShareLink } from '@/actions/lessonActions';
+import { ensureLessonShareLink } from '@/actions/lessonMutations';
 import { LessonDifficultyIndicator } from '@/app/components/LessonDifficultySelector';
 import { LESSON_TYPE_SHORT_LABELS } from '@/lib/lessonTypeLabels';
 

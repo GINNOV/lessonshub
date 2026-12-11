@@ -8,7 +8,7 @@ import { Role } from "@prisma/client";
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { assignmentId: string } }
+  { params }: { params: Promise<{ assignmentId: string }> }
 ) {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== Role.STUDENT) {
@@ -16,7 +16,7 @@ export async function POST(
   }
 
   try {
-    const { assignmentId } = params;
+    const { assignmentId } = await params;
     const result = await completeFlashcardAssignment(assignmentId, session.user.id);
     
     if (!result.success) {

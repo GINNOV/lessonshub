@@ -3,7 +3,7 @@
 'use client';
 
 import { useState } from 'react';
-import { deleteLesson } from '@/actions/lessonActions';
+import { deleteLesson } from '@/actions/lessonMutations';
 import { Button } from '@/components/ui/button';
 import { Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';

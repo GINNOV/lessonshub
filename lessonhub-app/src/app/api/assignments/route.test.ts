@@ -4,11 +4,11 @@ import { PATCH } from "./route";
 const { tx, transaction, sendEmail } = vi.hoisted(() => ({
   tx: {
     $queryRaw: vi.fn(),
+    lesson: { findUniqueOrThrow: vi.fn() },
     assignment: {
-      createMany: vi.fn(),
+      create: vi.fn(),
       deleteMany: vi.fn(),
       findMany: vi.fn(),
-      findUnique: vi.fn(),
       update: vi.fn(),
       updateMany: vi.fn(),
     },
@@ -24,10 +24,20 @@ vi.mock("@/auth", () => ({
 }));
 vi.mock("@/lib/prisma", () => ({ default: { $transaction: transaction } }));
 vi.mock("@/lib/email-templates.server", () => ({ sendEmail }));
+vi.mock("@/lib/cache-tags", () => ({ revalidateStudentAssignmentViews: vi.fn() }));
 
 const startDate = "2026-12-11T09:00:00Z";
 const deadline = "2026-12-12T09:00:00Z";
 const newAssignment = { studentId: "new-student", startDate, deadline };
+const createdAssignment = {
+  id: "new-assignment",
+  studentId: newAssignment.studentId,
+  startDate: new Date(startDate),
+  deadline: new Date(deadline),
+  assignedAt: new Date(startDate),
+  notifyOnStartDate: false,
+  student: { email: "student@example.test", name: "Student", timeZone: "UTC" },
+};
 
 function makeRequest(lessonId: unknown, changes: Record<string, unknown> = {}) {
   return new Request("http://localhost/api/assignments", {
@@ -49,7 +59,10 @@ describe("assignment PATCH ownership", () => {
     transaction.mockImplementation((work) => work(tx));
     tx.$queryRaw.mockResolvedValueOnce([{ id: "own-lesson" }]);
     tx.$queryRaw.mockResolvedValueOnce([{ studentId: "new-student" }]);
-    tx.assignment.createMany.mockResolvedValue({ count: 1 });
+    tx.lesson.findUniqueOrThrow.mockResolvedValue({ title: "Lesson" });
+    tx.assignment.findMany.mockResolvedValue([]);
+    tx.assignment.create.mockResolvedValue(createdAssignment);
+    sendEmail.mockResolvedValue(true);
     tx.assignment.deleteMany.mockResolvedValue({ count: 1 });
   });
 
@@ -64,7 +77,7 @@ describe("assignment PATCH ownership", () => {
     const [sql, id, teacher] = tx.$queryRaw.mock.calls[0];
     expect(sql.join("?")).toContain('WHERE id = ? AND "teacherId" = ?\n    FOR NO KEY UPDATE');
     expect([id, teacher]).toEqual([lessonId, "teacher-a"]);
-    expect(tx.assignment.createMany).not.toHaveBeenCalled();
+    expect(tx.assignment.create).not.toHaveBeenCalled();
     expect(tx.assignment.deleteMany).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
@@ -88,19 +101,20 @@ describe("assignment PATCH ownership", () => {
   it("rejects the whole batch when any new recipient is outside the teacher's active roster", async () => {
     const response = await PATCH(makeRequest("own-lesson", {
       studentIdsToAssign: [newAssignment, { ...newAssignment, studentId: "unlisted-student" }],
-      studentIdsToUpdate: [newAssignment],
-      studentIdsToReassign: [newAssignment],
+      studentIdsToUpdate: [{ ...newAssignment, studentId: "existing-student" }],
+      studentIdsToReassign: [{ ...newAssignment, studentId: "reset-student" }],
       notificationOption: "immediate",
     }));
 
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(403);
     const [sql, teacher, students] = tx.$queryRaw.mock.calls[1];
     expect(sql.join("?")).toContain('roster."teacherId" = ?');
     expect(sql.join("?")).toContain('FOR KEY SHARE OF roster');
+    expect(sql.join("?")).toContain('AND NOT student."isSuspended"');
     expect(teacher).toBe("teacher-a");
     expect(students.values).toEqual(["new-student", "unlisted-student"]);
     expect(tx.assignment.deleteMany).not.toHaveBeenCalled();
-    expect(tx.assignment.createMany).not.toHaveBeenCalled();
+    expect(tx.assignment.create).not.toHaveBeenCalled();
     expect(tx.assignment.update).not.toHaveBeenCalled();
     expect(sendEmail).not.toHaveBeenCalled();
   });
@@ -114,20 +128,22 @@ describe("assignment PATCH ownership", () => {
     expect(tx.assignment.deleteMany).toHaveBeenCalledWith({
       where: { lessonId: "own-lesson", studentId: { in: ["previous-student"] } },
     });
-    expect(tx.assignment.createMany).toHaveBeenCalledWith({ data: [{
+    expect(tx.assignment.create).toHaveBeenCalledWith(expect.objectContaining({ data: {
       lessonId: "own-lesson",
       studentId: "new-student",
       startDate: new Date(startDate),
       deadline: new Date(deadline),
       originalDeadline: new Date(deadline),
       notifyOnStartDate: false,
-    }] });
+    } }));
   });
 
   it("lets the owner update and reassign existing students without a current roster link", async () => {
-    tx.assignment.findUnique.mockResolvedValue({ id: "existing", pointsAwarded: 0 });
-    tx.assignment.findMany.mockResolvedValue([]);
-    tx.assignment.update.mockResolvedValue({ notifyOnStartDate: false });
+    tx.assignment.findMany.mockResolvedValue([
+      { id: "existing-a", studentId: "past-student-a", pointsAwarded: 0 },
+      { id: "existing-b", studentId: "past-student-b", pointsAwarded: 0 },
+    ]);
+    tx.assignment.update.mockResolvedValue(createdAssignment);
 
     const response = await PATCH(makeRequest("own-lesson", {
       studentIdsToAssign: [],
@@ -139,23 +155,17 @@ describe("assignment PATCH ownership", () => {
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(transaction).toHaveBeenCalledTimes(1);
     expect(tx.assignment.update).toHaveBeenCalledTimes(2);
-    for (const studentId of ["past-student-a", "past-student-b"]) {
-      expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
-        where: { lessonId_studentId: { lessonId: "own-lesson", studentId } },
-      }));
-    }
+    expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { lessonId_studentId: { lessonId: "own-lesson", studentId: "past-student-a" } },
+    }));
+    expect(tx.assignment.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "existing-b" },
+    }));
   });
 
   it.each([{ stillOwner: true }, { stillOwner: false }])("sends start notifications after commit and checks ownership before clearing the flag ($stillOwner)", async ({ stillOwner }) => {
-    const assignment = {
-      id: "new-assignment",
-      startDate: new Date(0),
-      deadline: new Date(deadline),
-      assignedAt: new Date(0),
-      student: { email: "student@example.test", name: "Student", timeZone: "UTC" },
-      lesson: { title: "Lesson", teacher: { name: "Teacher" } },
-    };
-    tx.assignment.findMany.mockResolvedValue([assignment]);
+    const assignment = { ...createdAssignment, startDate: new Date(0), notifyOnStartDate: true };
+    tx.assignment.create.mockResolvedValue(assignment);
     tx.$queryRaw.mockResolvedValueOnce(stillOwner ? [{ id: "own-lesson" }] : []);
     transaction.mockImplementationOnce(async (work) => {
       const result = await work(tx);
@@ -183,5 +193,21 @@ describe("assignment PATCH ownership", () => {
     } else {
       expect(tx.assignment.updateMany).not.toHaveBeenCalled();
     }
+  });
+
+  it("keeps the start notification scheduled when email delivery fails", async () => {
+    const assignment = { ...createdAssignment, startDate: new Date(0), notifyOnStartDate: true };
+    tx.assignment.create.mockResolvedValue(assignment);
+    sendEmail.mockResolvedValue(false);
+
+    const response = await PATCH(makeRequest("own-lesson", {
+      studentIdsToAssign: [{ ...newAssignment, startDate: assignment.startDate.toISOString() }],
+      notificationOption: "on_start_date",
+    }));
+
+    expect(response.status).toBe(200);
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(tx.assignment.updateMany).not.toHaveBeenCalled();
   });
 });

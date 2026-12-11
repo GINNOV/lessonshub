@@ -1,6 +1,4 @@
 // file: src/actions/teacherActions.ts
-'use server';
-
 import prisma from "@/lib/prisma";
 import { auth } from "@/auth";
 import { Role, AssignmentStatus, LessonType, PointReason } from "@prisma/client";

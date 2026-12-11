@@ -13,7 +13,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { sendFeedbackToTeachers } from '@/actions/studentActions';
+import { sendFeedbackToTeachers } from '@/actions/studentInteractions';
 
 interface FeedbackDialogProps {
   open: boolean;

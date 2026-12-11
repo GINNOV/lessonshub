@@ -61,11 +61,12 @@ export async function POST(
   const validation = validateAssignmentForSubmission({
     status: assignment.status,
     deadline: assignment.deadline,
+    startDate: assignment.startDate,
   });
   if (!validation.ok) {
     return new NextResponse(
       JSON.stringify({ error: validation.error }),
-      { status: validation.reason === 'deadline' ? 403 : 400 }
+      { status: validation.reason === 'status' ? 400 : 403 }
     );
   }
 

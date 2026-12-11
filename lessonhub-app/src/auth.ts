@@ -51,7 +51,7 @@ export const {
         password: { label: "Password", type: "password" },
       },
       async authorize(credentials) {
-        if (!credentials?.email || typeof credentials.email !== "string" || !credentials.password) {
+        if (!credentials?.email || typeof credentials.email !== "string" || typeof credentials.password !== "string" || !credentials.password) {
           return null;
         }
         const user = await prisma.user.findUnique({ where: { email: credentials.email } });
@@ -60,7 +60,7 @@ export const {
             return null;
         }
 
-        const ok = await bcrypt.compare(credentials.password as string, user.hashedPassword);
+        const ok = await bcrypt.compare(credentials.password, user.hashedPassword);
         return ok ? user : null;
       },
     }),
@@ -73,15 +73,31 @@ export const {
   secret: process.env.AUTH_SECRET,
   debug: process.env.NODE_ENV === "development",
   callbacks: {
-    async jwt({ token, user, account, profile, isNewUser }) {
+    async jwt({ token, user }) {
       if (user) {
         token.id = user.id;
-        token.role = user.role;
-        token.isTakingBreak = user.isTakingBreak;
-        (token as any).uiLanguage = (user as any).uiLanguage ?? 'device';
-        (token as any).hasAdminPortalAccess = (user as any).hasAdminPortalAccess ?? false;
-        (token as any).lessonAutoSaveOptOut = (user as any).lessonAutoSaveOptOut ?? false;
+        token.sessionStartedAt = Date.now();
       }
+      if (typeof token.id !== 'string') return null;
+
+      const [account, config] = await Promise.all([
+        prisma.user.findUnique({
+          where: { id: token.id },
+          select: { isSuspended: true },
+        }),
+        prisma.appConfig.findUnique({
+          where: { id: 1 },
+          select: { sessionsValidAfter: true },
+        }),
+      ]);
+      if (!account || account.isSuspended) return null;
+
+      const issuedAt = typeof token.sessionStartedAt === 'number'
+        ? token.sessionStartedAt
+        : (token.iat ?? 0) * 1000;
+      if (config?.sessionsValidAfter && issuedAt <= config.sessionsValidAfter.getTime()) return null;
+
+      token.sessionStartedAt = issuedAt;
       return token;
     },
     async session({ session, token }) {
@@ -117,8 +133,8 @@ export const {
         },
       });
 
-      if (!dbUser) {
-        return session;
+      if (!dbUser || dbUser.isSuspended) {
+        throw new Error('The session account is no longer active.');
       }
 
       if (dbUser.impersonatedBy) {

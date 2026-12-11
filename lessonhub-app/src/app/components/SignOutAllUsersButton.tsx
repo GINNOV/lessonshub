@@ -11,7 +11,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { signOutAllUsers } from '@/actions/adminActions';
+import { signOutAllUsers } from '@/actions/adminMutations';
 import { toast } from 'sonner';
 import { AlertTriangle } from 'lucide-react';
 

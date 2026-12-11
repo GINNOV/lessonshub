@@ -6,7 +6,7 @@ import { Assignment, Lesson } from '@prisma/client';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import Rating from '@/app/components/Rating';
-import { saveComposerAssignmentDraft, submitComposerAssignment } from '@/actions/lessonActions';
+import { saveComposerAssignmentDraft, submitComposerAssignment } from '@/actions/lessonMutations';
 import { hashComposerSeed, normalizeComposerWord, parseComposerSentence } from '@/lib/composer';
 import { useRouter } from 'next/navigation';
 import { ChevronLeft, ChevronRight, Terminal } from 'lucide-react';
