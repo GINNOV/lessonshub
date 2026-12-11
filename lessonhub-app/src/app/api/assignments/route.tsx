@@ -23,6 +23,18 @@ export async function PATCH(req: Request) {
       notificationOption, // 'immediate', 'on_start_date', or 'none'
     } = body;
 
+    if (typeof lessonId !== "string" || !lessonId) {
+      return Response.json({ error: "Lesson ID is required" }, { status: 400 });
+    }
+
+    const lesson = await prisma.lesson.findUnique({
+      where: { id: lessonId, teacherId: session.user.id },
+      select: { id: true },
+    });
+    if (!lesson) {
+      return Response.json({ error: "Lesson not found." }, { status: 404 });
+    }
+
     type AssignmentRequestPayload = {
       studentId: string;
       deadline: string;
@@ -75,10 +87,6 @@ export async function PATCH(req: Request) {
       });
       return true;
     };
-
-    if (!lessonId) {
-      return new Response(JSON.stringify({ error: "Lesson ID is required" }), { status: 400 });
-    }
 
     const assignmentsToAssign = Array.isArray(studentIdsToAssign)
       ? (studentIdsToAssign as AssignmentRequestPayload[])
