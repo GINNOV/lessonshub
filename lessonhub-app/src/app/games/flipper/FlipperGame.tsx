@@ -116,7 +116,7 @@ export default function FlipperGame({
     setMessage(
       eurosDelta >= 0
         ? `Match found! +€${eurosDelta}`
-        : `Match found — ${word} cost €${Math.abs(eurosDelta)}`,
+        : `Match found. ${word} cost €${Math.abs(eurosDelta)}`,
     );
     return { eurosDelta, pointsDelta };
   };
@@ -147,7 +147,7 @@ export default function FlipperGame({
         setEuros(prev => prev + eurosDelta);
         setPoints(prev => prev + pointsDelta);
         setMessage(credited
-          ? eurosDelta >= 0 ? `Match found! +€${eurosDelta}` : `Match found — penalty €${Math.abs(eurosDelta)}`
+          ? eurosDelta >= 0 ? `Match found! +€${eurosDelta}` : `Match found. Penalty €${Math.abs(eurosDelta)}`
           : 'Match found! Practice score added to this run.');
       }
     } catch (error) {
