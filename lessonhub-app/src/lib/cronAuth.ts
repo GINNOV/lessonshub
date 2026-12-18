@@ -1,15 +1,12 @@
-import { NextRequest } from 'next/server'
+import { timingSafeEqual } from 'node:crypto'
+import type { NextRequest } from 'next/server'
 
 export function isAuthorizedCronRequest(request: NextRequest) {
   const configuredSecret = process.env.CRON_SECRET
-  if (!configuredSecret) return true
-
   const authHeader = request.headers.get('authorization')
-  if (authHeader === `Bearer ${configuredSecret}`) {
-    return true
-  }
+  if (!configuredSecret || !authHeader) return false
 
-  // Backward-compatible fallback for manual invocations or older config.
-  const secret = request.nextUrl.searchParams.get('secret')
-  return secret === configuredSecret
+  const expected = Buffer.from(`Bearer ${configuredSecret}`)
+  const provided = Buffer.from(authHeader)
+  return expected.length === provided.length && timingSafeEqual(expected, provided)
 }

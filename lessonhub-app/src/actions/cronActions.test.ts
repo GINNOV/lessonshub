@@ -38,13 +38,6 @@ describe('sendStartDateNotifications', () => {
   beforeEach(() => {
     process.env.AUTH_URL = 'https://quantifythis.com';
     vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    process.env.AUTH_URL = originalAuthUrl;
-  });
-
-  it('links new assignment emails to the assignment detail page', async () => {
     const assignments = [
       {
         id: 'assignment-123',
@@ -56,6 +49,14 @@ describe('sendStartDateNotifications', () => {
 
     vi.mocked(prisma.assignment.findMany).mockResolvedValue(assignments as never);
     vi.mocked(getEmailTemplateByName).mockResolvedValue({ buttonColor: '#000000' } as never);
+  });
+
+  afterEach(() => {
+    process.env.AUTH_URL = originalAuthUrl;
+  });
+
+  it('links new assignment emails to the assignment detail page', async () => {
+    vi.mocked(sendEmail).mockResolvedValue(true);
 
     await sendStartDateNotifications(new Date('2026-01-20T09:00:00Z'), 60);
 
@@ -67,5 +68,15 @@ describe('sendStartDateNotifications', () => {
     expect(sendEmail).toHaveBeenCalledTimes(1);
     const payload = vi.mocked(sendEmail).mock.calls[0]?.[0];
     expect(payload.data.button).toBe('https://quantifythis.com/assignments/assignment-123');
+  });
+
+  it('keeps the notification pending when delivery fails', async () => {
+    vi.mocked(sendEmail).mockResolvedValue(false);
+
+    const result = await sendStartDateNotifications(new Date('2026-01-20T09:00:00Z'), 60);
+
+    expect(result.message).toBe('Sent 0 start date notifications.');
+    expect(sendEmail).toHaveBeenCalledOnce();
+    expect(prisma.assignment.updateMany).not.toHaveBeenCalled();
   });
 });

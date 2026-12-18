@@ -1,11 +1,17 @@
 'use client'
 
-import { FormEvent, useMemo, useState } from 'react'
-import { Orbitron, Press_Start_2P } from 'next/font/google'
+import { FormEvent, useEffect, useState } from 'react'
+import localFont from 'next/font/local'
 import styles from './birthday.module.css'
 
-const orbitron = Orbitron({ subsets: ['latin'], weight: ['500', '700'] })
-const arcade = Press_Start_2P({ subsets: ['latin'], weight: ['400'] })
+const orbitron = localFont({
+  src: '../../../node_modules/@fontsource-variable/orbitron/files/orbitron-latin-wght-normal.woff2',
+  weight: '400 900',
+})
+const arcade = localFont({
+  src: '../../../node_modules/@fontsource/press-start-2p/files/press-start-2p-latin-400-normal.woff2',
+  weight: '400',
+})
 
 const MAGIC_ANSWER = 'pipierno'
 const YOUTUBE_EMBED_URL = 'https://www.youtube.com/embed/-IBHIgLXqBM?si=kdd5BlvAkRejkMhF'
@@ -22,7 +28,20 @@ const makeRainColumns = (count: number) =>
 export default function BirthdayPage() {
   const [answer, setAnswer] = useState('')
   const [status, setStatus] = useState<'question' | 'error' | 'success'>('question')
-  const rainColumns = useMemo(() => makeRainColumns(30), [])
+  const [rainColumns, setRainColumns] = useState<ReturnType<typeof makeRainColumns>>([])
+
+  useEffect(() => {
+    setRainColumns(makeRainColumns(30))
+  }, [])
+
+  useEffect(() => {
+    if (status !== 'error') return
+    const reset = setTimeout(() => {
+      setStatus('question')
+      setAnswer('')
+    }, 2200)
+    return () => clearTimeout(reset)
+  }, [status])
 
   const submitAnswer = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -33,10 +52,6 @@ export default function BirthdayPage() {
     }
 
     setStatus('error')
-    setTimeout(() => {
-      setStatus('question')
-      setAnswer('')
-    }, 2200)
   }
 
   return (

@@ -8,10 +8,10 @@ import { hasAdminPrivileges } from "@/lib/authz";
 
 export async function PATCH(
   request: NextRequest,
-  { params }: { params: { userId: string } }
+  { params }: { params: Promise<{ userId: string }> }
 ) {
   const session = await auth();
-  const { userId } = params;
+  const { userId } = await params;
 
   if (!session?.user?.id || !hasAdminPrivileges(session.user)) {
     return new NextResponse(JSON.stringify({ error: "Unauthorized" }), {
@@ -30,6 +30,7 @@ export async function PATCH(
     const updatedUser = await prisma.user.update({
       where: { id: userId },
       data: { role },
+      select: { id: true, role: true },
     });
 
     return NextResponse.json(updatedUser, { status: 200 });

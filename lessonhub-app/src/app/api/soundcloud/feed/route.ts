@@ -1,6 +1,8 @@
 
 // file: src/app/api/soundcloud/feed/route.ts
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+
+const feedUrl = 'https://feeds.soundcloud.com/users/soundcloud:users:1601932527/sounds.rss';
 
 function extractItems(xml: string) {
   const items: { title: string; link: string }[] = [];
@@ -18,19 +20,20 @@ function extractItems(xml: string) {
   return items;
 }
 
-export async function GET(req: NextRequest) {
+export async function GET() {
   try {
-    const { searchParams } = new URL(req.url);
-    const url = searchParams.get('url') || '';
-    const feedUrl = url || 'https://feeds.soundcloud.com/users/soundcloud:users:1601932527/sounds.rss';
-    const res = await fetch(feedUrl, { next: { revalidate: 60 } });
+    const res = await fetch(feedUrl, {
+      next: { revalidate: 60 },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    });
     if (!res.ok) {
       return NextResponse.json({ error: 'Failed to fetch feed' }, { status: 502 });
     }
     const xml = await res.text();
     const items = extractItems(xml);
     return NextResponse.json({ items });
-  } catch (e: any) {
-    return NextResponse.json({ error: e.message || 'Unexpected error' }, { status: 500 });
+  } catch {
+    return NextResponse.json({ error: 'Failed to fetch feed' }, { status: 502 });
   }
 }

@@ -2,7 +2,7 @@
 'use client';
 
 import { useState } from 'react';
-import { extendDeadline } from '@/actions/lessonActions';
+import { extendDeadline } from '@/actions/lessonMutations';
 import { Button } from '@/components/ui/button';
 import { Clock } from 'lucide-react';
 import { toast } from 'sonner';

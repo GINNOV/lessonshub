@@ -2,6 +2,7 @@
 import { auth } from "@/auth";
 import { NextResponse, NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
+import { updatedProfileSelect } from "@/lib/profile-select";
 import { hasAdminPrivileges } from "@/lib/authz";
 
 export async function PATCH(
@@ -53,6 +54,7 @@ export async function PATCH(
 
     const updatedUser = await prisma.user.update({
       where: { id: userId },
+      select: updatedProfileSelect,
       data: {
         name,
         image,

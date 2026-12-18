@@ -11,24 +11,29 @@ import Foundation
 
 @MainActor
 class AuthenticationManager: ObservableObject {
-    @Published var isAuthenticated: Bool
-    
-    private let defaults = UserDefaults.standard
-    private enum Keys {
-        static let isAuthenticated = "lessonhub.isAuthenticated"
+    @Published private(set) var isAuthenticated = false
+    @Published private(set) var isRestoringSession: Bool
+
+    init(restoreSession: Bool = true) {
+        isRestoringSession = restoreSession
     }
-    
-    init() {
-        isAuthenticated = defaults.bool(forKey: Keys.isAuthenticated)
+
+    func restoreSession() async {
+        guard isRestoringSession else { return }
+        defer { isRestoringSession = false }
+        do {
+            _ = try await UserService().getProfile()
+            isAuthenticated = true
+        } catch {
+            isAuthenticated = false
+        }
     }
-    
+
     func login() {
         isAuthenticated = true
-        defaults.set(true, forKey: Keys.isAuthenticated)
     }
-    
+
     func logout() {
         isAuthenticated = false
-        defaults.set(false, forKey: Keys.isAuthenticated)
     }
 }

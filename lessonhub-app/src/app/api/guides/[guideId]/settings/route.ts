@@ -3,13 +3,13 @@ import prisma from '@/lib/prisma';
 import { LessonType } from '@prisma/client';
 import { NextResponse } from 'next/server';
 
-export async function PATCH(request: Request, { params }: { params: { guideId: string } }) {
+export async function PATCH(request: Request, { params }: { params: Promise<{ guideId: string }> }) {
   const session = await auth();
   if (!session?.user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { guideId } = params;
+  const { guideId } = await params;
   const body = await request.json().catch(() => ({}));
   const updates: Record<string, boolean> = {};
 

@@ -1,10 +1,17 @@
 import SwiftUI
 
 struct MainView: View {
-    @StateObject private var authManager = AuthenticationManager()
+    @StateObject private var authManager: AuthenticationManager
+
+    init(restoreSession: Bool = true) {
+        _authManager = StateObject(wrappedValue: AuthenticationManager(restoreSession: restoreSession))
+    }
 
     var body: some View {
-        if authManager.isAuthenticated {
+        if authManager.isRestoringSession {
+            ProgressView()
+                .task { await authManager.restoreSession() }
+        } else if authManager.isAuthenticated {
             NavigationView {
                 DashboardView()
                     .environmentObject(authManager)
@@ -17,5 +24,5 @@ struct MainView: View {
 }
 
 #Preview {
-    MainView()
+    MainView(restoreSession: false)
 }

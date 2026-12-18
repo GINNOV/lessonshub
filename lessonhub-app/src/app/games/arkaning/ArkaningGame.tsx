@@ -3,12 +3,12 @@
 import { useEffect, useRef, useState } from 'react';
 import Confetti from '@/app/components/Confetti';
 
-type AnswerChoice = 'ing' | 'not-ing';
+import { arkaningScore, type ArkaningChoice, type GameEventResult } from '@/lib/game-scoring';
 
 type Question = {
   prompt: string;
-  answer: AnswerChoice;
-  reveal: string;
+  answer?: ArkaningChoice;
+  reveal?: string;
 };
 
 type ArkaningSettings = {
@@ -65,8 +65,6 @@ const BALL_RADIUS = 8;
 const ROUND_DELAY_MS = 3000;
 const OUTBOUND_MS = 650;
 const RETURN_MS = 650;
-const PENALTY_POINTS = 50;
-const PENALTY_EUROS = 50;
 
 export default function ArkaningGame({
   questions = DEFAULT_QUESTIONS,
@@ -162,6 +160,7 @@ export default function ArkaningGame({
     let shouldEndAfterRound = false;
     let shouldWinAtEnd = false;
     let hasRecordedOutcome = false;
+    let runId: string | null = null;
 
     let points = 0;
     let euros = 0;
@@ -239,23 +238,24 @@ export default function ArkaningGame({
       questionProgressEl.innerText = `${remaining} question${remaining === 1 ? '' : 's'} left`;
     };
 
-    const recordOutcome = async (outcome: 'correct' | 'wrong') => {
+    const recordAnswer = async (choice: ArkaningChoice): Promise<GameEventResult | null> => {
+      const source = getQuestionSource();
+      const index = (questionIndex - 1 + source.length) % source.length;
+      const question = source[index];
       if (!assignmentId) {
+        const correct = question.answer === choice;
         return {
-          pointsDelta: outcome === 'correct' ? settings.pointsPerCorrect : -PENALTY_POINTS,
-          eurosDelta: outcome === 'correct' ? settings.eurosPerCorrect : -PENALTY_EUROS,
+          correct, reveal: question.reveal ?? null, credited: true, attempts: 0,
+          ...arkaningScore(correct, settings.pointsPerCorrect, settings.eurosPerCorrect),
         };
       }
       try {
         const response = await fetch(`/api/assignments/${assignmentId}/arkaning`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ outcome }),
+          body: JSON.stringify({ runId, sequence: questionsAnswered, questionIndex: index, choice }),
         });
-        if (!response.ok) {
-          const payload = await response.json().catch(() => null);
-          throw new Error(payload?.error || 'Unable to record score.');
-        }
+        if (!response.ok) throw new Error('Unable to record score.');
         return await response.json();
       } catch {
         setFeedback('Unable to save score. Please retry.', 'neutral');
@@ -304,8 +304,6 @@ export default function ArkaningGame({
       const question = source[questionIndex % source.length];
       questionIndex += 1;
       questionEl.innerText = question.prompt;
-      questionEl.dataset.answer = question.answer;
-      questionEl.dataset.reveal = question.reveal;
     };
 
     const initBricks = (rows: number) => {
@@ -408,7 +406,7 @@ export default function ArkaningGame({
       await fetch(`/api/assignments/${assignmentId}/arkaning/complete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ outcome: won ? 'win' : 'lose' }),
+        body: JSON.stringify({ runId, outcome: won ? 'win' : 'lose' }),
       }).catch(() => {});
     };
 
@@ -449,18 +447,15 @@ export default function ArkaningGame({
       return false;
     };
 
-    const handleCorrectAnswer = async () => {
-      const result = await recordOutcome('correct');
-      if (!result) {
-        canAnswer = true;
-        return;
-      }
+    const handleCorrectAnswer = (result: GameEventResult) => {
       const isLast = registerAnswer(true);
       points += result.pointsDelta;
       euros += result.eurosDelta;
       updateHud();
       setFeedback(
-        `Correct! You earned ${settings.pointsPerCorrect} points and €${settings.eurosPerCorrect} in savings.`,
+        result.credited
+          ? `Correct! You earned ${result.pointsDelta} points and €${result.eurosDelta} in savings.`
+          : 'Correct! Practice points added to this run.',
         'correct',
       );
       canAnswer = false;
@@ -471,12 +466,7 @@ export default function ArkaningGame({
       startRound();
     };
 
-    const handleWrongAnswer = async (question: Question) => {
-      const result = await recordOutcome('wrong');
-      if (!result) {
-        canAnswer = true;
-        return;
-      }
+    const handleWrongAnswer = (result: GameEventResult) => {
       const isLast = registerAnswer(false);
       points += result.pointsDelta;
       euros += result.eurosDelta;
@@ -493,7 +483,7 @@ export default function ArkaningGame({
       setFeedback(
         `The correct answer is`,
         'wrong',
-        question.reveal,
+        result.reveal ?? undefined,
       );
       addBrickRow();
       if (isLast && isGameOver) {
@@ -507,17 +497,17 @@ export default function ArkaningGame({
       canAnswer = true;
     };
 
-    const handleAnswer = async (choice: AnswerChoice) => {
+    const handleAnswer = async (choice: ArkaningChoice) => {
       if (!isGameStarted || isGameOver || !canAnswer) return;
       canAnswer = false;
-      const source = getQuestionSource();
-      const question = source[(questionIndex - 1 + source.length) % source.length];
-      const correct = question.answer === choice;
-      if (correct) {
-        await handleCorrectAnswer();
-      } else {
-        await handleWrongAnswer(question);
+      const result = await recordAnswer(choice);
+      if (isDisposed) return;
+      if (!result) {
+        canAnswer = true;
+        return;
       }
+      if (result.correct) handleCorrectAnswer(result);
+      else handleWrongAnswer(result);
     };
 
     const handlePointerMove = (event: PointerEvent) => {
@@ -707,6 +697,7 @@ export default function ArkaningGame({
       shouldEndAfterRound = false;
       shouldWinAtEnd = false;
       hasRecordedOutcome = false;
+      runId = assignmentId ? crypto.randomUUID() : null;
       setShowConfetti(false);
       updateHud();
       updateQuestionProgress();

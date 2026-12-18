@@ -11,7 +11,7 @@ import { getWeekAndDay } from '@/lib/utils';
 import DeleteLessonButton from './DeleteLessonButton';
 import WeekDivider from './WeekDivider';
 import { Pencil, UserPlus, Eye, Share2, Mail, Star, Check, Copy, Trash2, CalendarDays, Filter, Layers, Users, Search } from 'lucide-react';
-import { duplicateLesson, generateShareLink } from '@/actions/lessonActions';
+import { duplicateLesson, generateShareLink } from '@/actions/lessonMutations';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import LocaleDate from './LocaleDate';
@@ -274,7 +274,7 @@ export default function TeacherLessonList({ lessons, classes }: TeacherLessonLis
 
   const handleShareClick = async (lessonId: string) => {
     const result = await generateShareLink(lessonId);
-    if (result.success && result.url) {
+    if (result.success) {
       navigator.clipboard.writeText(result.url);
       toast.success('Public "Join Lesson" link copied to clipboard!');
       setCopiedLessonId(lessonId);

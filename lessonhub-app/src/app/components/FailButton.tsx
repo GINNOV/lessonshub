@@ -3,7 +3,7 @@
 'use client';
 
 import { useState } from 'react';
-import { failAssignment } from '@/actions/lessonActions';
+import { failAssignment } from '@/actions/lessonMutations';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 

@@ -6,14 +6,14 @@ import { revalidatePath } from "next/cache";
 
 export async function POST(
   request: Request,
-  { params }: { params: { guideId: string } }
+  { params }: { params: Promise<{ guideId: string }> }
 ) {
   const session = await auth();
   if (!session?.user?.id || session.user.role !== Role.STUDENT) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const guideId = params.guideId;
+  const guideId = (await params).guideId;
   if (!guideId) {
     return NextResponse.json({ error: "Guide ID is required." }, { status: 400 });
   }

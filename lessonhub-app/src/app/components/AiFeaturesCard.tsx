@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { updateAiSettings } from '@/actions/adminActions';
+import { updateAiSettings } from '@/actions/adminMutations';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';

@@ -70,10 +70,12 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
     // Upload the processed image buffer to Vercel Blob
+    // addRandomSuffix restores the @vercel/blob 0.x default (1.0+ defaults to false).
     const blob = await put(filename, body, {
       contentType,
       access: 'public',
       token: blobToken,
+      addRandomSuffix: true,
     });
 
     return NextResponse.json(blob);

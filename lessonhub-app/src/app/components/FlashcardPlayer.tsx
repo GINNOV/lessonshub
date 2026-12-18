@@ -7,7 +7,7 @@ import { Assignment, Lesson, Flashcard as PrismaFlashcard } from '@prisma/client
 import { Button } from '@/components/ui/button';
 import { RotateCw, Send, Check } from 'lucide-react';
 import { toast } from 'sonner';
-import { submitFlashcardAssignment } from '@/actions/lessonActions';
+import { submitFlashcardAssignment } from '@/actions/lessonMutations';
 import Rating from '@/app/components/Rating';
 import { useRouter } from 'next/navigation';
 

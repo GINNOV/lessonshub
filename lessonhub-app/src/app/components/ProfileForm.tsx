@@ -12,13 +12,13 @@ import {
   deleteUserAccount,
   toggleTakingABreak,
 } from "@/actions/userActions";
-import { toggleTakingABreakForUser } from "@/actions/adminActions";
+import { toggleTakingABreakForUser } from "@/actions/adminMutations";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { User, Role, Gender } from "@prisma/client";
 import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { updateTeacherBio } from "@/actions/teacherActions";
+import { updateTeacherBio } from "@/actions/teacherMutations";
 import { redeemCoupon } from "@/actions/billingActions";
 import { Badge } from "@/components/ui/badge";
 import FileUploadButton from "@/components/FileUploadButton";

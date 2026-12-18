@@ -1,94 +1,92 @@
 export const runtime = 'nodejs';
 
-import { auth } from "@/auth";
-import prisma from "@/lib/prisma";
-import { AssignmentStatus, Prisma, Role } from "@prisma/client";
-import { NextResponse } from "next/server";
+import { auth } from '@/auth';
+import prisma from '@/lib/prisma';
+import { AssignmentStatus, LessonType, Prisma, Role } from '@prisma/client';
+import { NextResponse } from 'next/server';
+import { assignmentSubmissionWhere, assertAssignmentSubmittable } from '@/lib/assignment-service';
+import { revalidateStudentAssignmentViews } from '@/lib/cache-tags';
+import { computeLyricScore, prepareLyricLines, type LyricAttemptAnswers } from '@/lib/lyric-scoring';
+import type { LyricLine, LyricLessonSettings } from '@/app/components/LyricLessonEditor';
 
-const isNumberLike = (value: unknown): value is number => {
-  if (typeof value === 'number' && Number.isFinite(value)) return true;
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed);
-  }
-  return false;
-};
+function isLyricAttemptAnswers(value: unknown): value is LyricAttemptAnswers {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) &&
+    Object.values(value).every(words =>
+      Array.isArray(words) && words.every(word => typeof word === 'string'),
+    ));
+}
 
-const parseNonNegativeInt = (value: unknown): number | null => {
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.max(0, Math.floor(value));
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return Math.max(0, Math.floor(parsed));
-    }
-  }
-  return null;
-};
+function parseNonNegativeInt(value: unknown) {
+  const numeric = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  if (!Number.isFinite(numeric) || numeric < 0 || numeric > 2_147_483_647) return null;
+  return Math.floor(numeric);
+}
 
 export async function POST(request: Request) {
   const session = await auth();
-
   if (!session?.user?.id || session.user.role !== Role.STUDENT) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+  const studentId = session.user.id;
+  const body = await request.json().catch(() => null);
+  const { lessonId, answers, timeTakenSeconds, readModeSwitchesUsed } = body ?? {};
+  if (typeof lessonId !== 'string' || !lessonId || !isLyricAttemptAnswers(answers)) {
+    return NextResponse.json({ error: 'Lesson ID and answers are required.' }, { status: 400 });
   }
 
   try {
-    const body = await request.json();
-    const { lessonId, answers, scorePercent, timeTakenSeconds, readModeSwitchesUsed } = body ?? {};
-
-    if (!lessonId || typeof lessonId !== 'string') {
-      return NextResponse.json({ error: "Lesson ID is required." }, { status: 400 });
-    }
-
     const assignment = await prisma.assignment.findFirst({
-      where: {
-        lessonId,
-        studentId: session.user.id,
-      },
-      include: {
-        lesson: {
-          select: {
-            type: true,
-          },
-        },
-      },
+      where: { lessonId, studentId, lesson: { type: LessonType.LYRIC } },
+      include: { lesson: { select: { lyricConfig: true, teacherId: true } } },
     });
-
-    if (!assignment) {
-      return NextResponse.json({ error: "Assignment not found for this lesson." }, { status: 404 });
+    if (!assignment?.lesson.lyricConfig) {
+      return NextResponse.json({ error: 'Lyric assignment not found.' }, { status: 404 });
     }
 
-    const scoreValue = isNumberLike(scorePercent) ? Math.round(Number(scorePercent)) : null;
-    const timeValue = isNumberLike(timeTakenSeconds) ? Math.max(0, Math.round(Number(timeTakenSeconds))) : null;
-    const readSwitchValue = parseNonNegativeInt(readModeSwitchesUsed);
+    const validation = assertAssignmentSubmittable(assignment);
+    if (!validation.ok) {
+      return NextResponse.json(
+        { error: validation.error },
+        { status: validation.reason === 'status' ? 409 : 403 },
+      );
+    }
 
-    const attempt = await prisma.lyricLessonAttempt.create({
-      data: {
-        lessonId,
-        studentId: session.user.id,
-        scorePercent: scoreValue,
-        timeTakenSeconds: timeValue,
-        answers: answers as Prisma.InputJsonValue | undefined,
-        readModeSwitchesUsed: readSwitchValue,
-      },
-    });
+    const { lyricConfig, teacherId } = assignment.lesson;
+    const settings = lyricConfig.settings as LyricLessonSettings | null;
+    const lines = prepareLyricLines(lyricConfig.lines as LyricLine[], settings?.fillBlankDifficulty ?? 0.2);
+    const { scorePercent } = computeLyricScore(lines, answers);
 
-    if (scoreValue !== null) {
-      await prisma.assignment.update({
-        where: { id: assignment.id },
+    const attempt = await prisma.$transaction(async tx => {
+      await tx.assignment.update({
+        where: assignmentSubmissionWhere(assignment.id, studentId),
         data: {
           status: AssignmentStatus.COMPLETED,
-          score: scoreValue,
+          score: Math.round(scorePercent / 10),
+          lyricDraftAnswers: Prisma.DbNull,
+          lyricDraftMode: null,
+          lyricDraftReadSwitches: null,
+          lyricDraftUpdatedAt: null,
         },
       });
-    }
+      return tx.lyricLessonAttempt.create({
+        data: {
+          lessonId,
+          studentId,
+          scorePercent,
+          timeTakenSeconds: parseNonNegativeInt(timeTakenSeconds),
+          answers,
+          readModeSwitchesUsed: parseNonNegativeInt(readModeSwitchesUsed),
+        },
+      });
+    });
 
+    revalidateStudentAssignmentViews({ assignmentId: assignment.id, studentId, lessonId, teacherId });
     return NextResponse.json(attempt, { status: 201 });
   } catch (error) {
-    console.error("LYRIC_ATTEMPT_CREATE_ERROR", error);
-    return NextResponse.json({ error: "Failed to record lyric lesson attempt" }, { status: 500 });
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+      return NextResponse.json({ error: 'The assignment can no longer be submitted.' }, { status: 409 });
+    }
+    console.error('LYRIC_ATTEMPT_CREATE_ERROR', error);
+    return NextResponse.json({ error: 'Failed to record lyric lesson attempt' }, { status: 500 });
   }
 }

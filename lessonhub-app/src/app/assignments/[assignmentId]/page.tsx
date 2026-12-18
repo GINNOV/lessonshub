@@ -37,6 +37,7 @@ import { headers } from "next/headers";
 import { parseAcceptLanguage, resolveLocale, UiLanguagePreference } from "@/lib/locale";
 import { serializeAssignmentForStudentPage } from "@/lib/serializers/assignment";
 import { renderMarkdown } from "@/lib/markdown";
+import { normalizeArkaningQuestions } from "@/lib/game-scoring";
 // --- SVG Icons ---
 // Removed inline icons; using shared content view for attachments
 
@@ -630,6 +631,8 @@ export default async function AssignmentPage({
   const isNewsArticle = lesson.type === LessonType.NEWS_ARTICLE;
   const isComposer = lesson.type === LessonType.COMPOSER;
   const isArkaning = lesson.type === LessonType.ARKANING;
+  const arkaningConfig = isArkaning ? lesson.arkaningConfig : null;
+  const { questionBank: arkaningBank, ...arkaningSettings } = arkaningConfig ?? {};
   const isFlipper = lesson.type === LessonType.FLIPPER;
   const showResponseArea =
     serializableAssignment.status === AssignmentStatus.PENDING ||
@@ -827,7 +830,8 @@ export default async function AssignmentPage({
             />
           ) : isArkaning ? (
             <ArkaningLessonPlayer
-              config={(lesson as any).arkaningConfig ?? null}
+              config={arkaningSettings}
+              assignedPrompts={normalizeArkaningQuestions(arkaningBank).map(question => question.prompt)}
               assignmentId={serializableAssignment.id}
             />
           ) : isFlipper ? (

@@ -34,7 +34,7 @@ These steps run the project on your machine.
 
 ### Prerequisites
 
-* Node.js 18.17 or later
+* Node.js 20.19+ in the 20.x release line or 22.12+ in the 22.x release line
 * npm, yarn, or pnpm
 * A PostgreSQL database. [Neon](https://neon.tech/) has a free tier.
 
@@ -72,6 +72,8 @@ GOOGLE_CLIENT_SECRET="your-google-client-secret"
 RESEND_API_KEY="re_yourResendApiKey"
 EMAIL_FROM="LessonHub <noreply@your-verified-domain.com>"
 ```
+
+Set `CRON_SECRET` on Vercel for scheduled jobs. Manual requests to the cron routes use the same secret in the `Authorization: Bearer …` header.
 
 ### 4. Set up the database
 

@@ -15,15 +15,23 @@ import {
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { Role } from '@prisma/client'
-import { Lexend, Lora } from 'next/font/google'
+import localFont from 'next/font/local'
 import { headers } from 'next/headers'
 
 export const metadata: Metadata = {
   alternates: { canonical: '/' },
 }
 
-const lexend = Lexend({ subsets: ['latin'], variable: '--font-lexend' })
-const lora = Lora({ subsets: ['latin'], variable: '--font-lora' })
+const lexend = localFont({
+  src: '../../node_modules/@fontsource-variable/lexend/files/lexend-latin-wght-normal.woff2',
+  weight: '100 900',
+  variable: '--font-lexend',
+})
+const lora = localFont({
+  src: '../../node_modules/@fontsource-variable/lora/files/lora-latin-wght-normal.woff2',
+  weight: '400 700',
+  variable: '--font-lora',
+})
 
 type Step = { title: string; description: string; icon: React.ComponentType<{ className?: string }> }
 type Benefit = { title: string; description: string }

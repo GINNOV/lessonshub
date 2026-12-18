@@ -9,32 +9,15 @@ import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 import { ExternalLink, Pause, Play, RefreshCw, Save, Sparkles, Volume2 } from 'lucide-react';
 import type { LyricLine, LyricLessonSettings } from './LyricLessonEditor';
-import { saveLyricAssignmentDraft } from '@/actions/lessonActions';
+import { saveLyricAssignmentDraft } from '@/actions/lessonMutations';
 import { formatDistanceToNow } from 'date-fns';
+import { computeLyricScore, prepareLyricLines, sanitizeWord, type LyricAttemptAnswers, type PreparedLine } from '@/lib/lyric-scoring';
 import {
   clearAssignmentDraft,
   getAssignmentDraftKey,
   readAssignmentDraft,
   writeAssignmentDraft,
 } from '@/app/components/assignmentDraftStorage';
-
-type LyricAttemptAnswers = Record<string, string[]>;
-
-type PreparedToken = {
-  value: string;
-  isWord: boolean;
-  hidden: boolean;
-  answerIndex: number | null;
-};
-
-type PreparedLine = {
-  id: string;
-  text: string;
-  startTime: number | null;
-  endTime: number | null;
-  tokens: PreparedToken[];
-  hiddenWords: string[];
-};
 
 type LyricLessonPlayerProps = {
   assignmentId: string;
@@ -143,109 +126,6 @@ type SubmissionState = {
   readModeSwitchesUsed: number | null;
 };
 
-const sanitizeWord = (value: string) =>
-  value
-    .normalize('NFKD')
-    .replace(/['’‘‛‵`´]/g, '')
-    .replace(/[^a-z0-9]/gi, '')
-    .toLowerCase();
-
-const tokenizeLine = (text: string): { value: string; isWord: boolean }[] => {
-  if (!text) return [];
-  const tokens = text.match(/[\w']+|[^\w\s]+|\s+/g);
-  if (!tokens) return [];
-  return tokens.map((token) => ({
-    value: token,
-    isWord: /\w/.test(token),
-  }));
-};
-
-const selectHiddenIndices = (line: LyricLine, tokens: { value: string; isWord: boolean }[], difficulty: number) => {
-  const wordTokens = tokens
-    .map((token, index) => ({ ...token, index }))
-    .filter((token) => token.isWord && sanitizeWord(token.value).length >= 3);
-
-  if (wordTokens.length === 0) return new Set<number>();
-
-  const explicitWords = Array.isArray(line.hiddenWords) ? line.hiddenWords.map(sanitizeWord).filter(Boolean) : [];
-
-  if (explicitWords.length > 0) {
-    const explicitSet = new Set<number>();
-    let cursor = 0;
-    explicitWords.forEach((targetWord) => {
-      for (let i = cursor; i < wordTokens.length; i += 1) {
-        const tokenWord = sanitizeWord(wordTokens[i].value);
-        if (tokenWord === targetWord && !explicitSet.has(wordTokens[i].index)) {
-          explicitSet.add(wordTokens[i].index);
-          cursor = i + 1;
-          break;
-        }
-      }
-    });
-    if (explicitSet.size > 0) return explicitSet;
-  }
-
-  const targetCount = Math.max(1, Math.min(wordTokens.length, Math.round(wordTokens.length * difficulty)));
-  const ranked = [...wordTokens].sort((a, b) => sanitizeWord(b.value).length - sanitizeWord(a.value).length);
-  const selected = new Set<number>();
-  for (const token of ranked) {
-    if (selected.size >= targetCount) break;
-    selected.add(token.index);
-  }
-  return selected;
-};
-
-const prepareLines = (lines: LyricLine[], difficulty: number): PreparedLine[] => {
-  return lines.map((line) => {
-    const tokens = tokenizeLine(line.text);
-    const hiddenIndices = selectHiddenIndices(line, tokens, difficulty);
-
-    const preparedTokens: PreparedToken[] = tokens.map((token, index) => ({
-      value: token.value,
-      isWord: token.isWord,
-      hidden: token.isWord && hiddenIndices.has(index),
-      answerIndex: token.isWord && hiddenIndices.has(index)
-        ? Array.from(hiddenIndices).sort((a, b) => a - b).indexOf(index)
-        : null,
-    }));
-
-    const hiddenWords = preparedTokens
-      .filter((token) => token.hidden && token.answerIndex !== null)
-      .map((token) => token.value);
-
-    return {
-      id: line.id,
-      text: line.text,
-      startTime: line.startTime,
-      endTime: line.endTime,
-      tokens: preparedTokens,
-      hiddenWords,
-    };
-  });
-};
-
-const computeScore = (preparedLines: PreparedLine[], answers: LyricAttemptAnswers) => {
-  let correct = 0;
-  let total = 0;
-
-  preparedLines.forEach((line) => {
-    const userAnswers = answers[line.id] ?? [];
-    line.hiddenWords.forEach((word, index) => {
-      const expected = sanitizeWord(word);
-      const actual = sanitizeWord(userAnswers[index] ?? '');
-      if (expected) {
-        total += 1;
-        if (expected === actual) {
-          correct += 1;
-        }
-      }
-    });
-  });
-
-  const scorePercent = total > 0 ? Math.round((correct / total) * 1000) / 10 : 100;
-  return { correct, total, scorePercent };
-};
-
 const formatDuration = (seconds: number | null) => {
   if (seconds === null || Number.isNaN(seconds)) return '--:--';
   const totalSeconds = Math.max(0, Math.floor(seconds));
@@ -320,7 +200,7 @@ export default function LyricLessonPlayer({
   });
 
   const difficulty = settings?.fillBlankDifficulty ?? 0.2;
-  const preparedLines = useMemo(() => prepareLines(lines, difficulty), [lines, difficulty]);
+  const preparedLines = useMemo(() => prepareLyricLines(lines, difficulty), [lines, difficulty]);
 
   useEffect(() => {
     const allowance =
@@ -534,7 +414,7 @@ export default function LyricLessonPlayer({
     if (status !== AssignmentStatus.PENDING) return;
     setIsSubmitting(true);
     try {
-      const { correct, total, scorePercent } = computeScore(preparedLines, answers);
+      const { correct, total, scorePercent } = computeLyricScore(preparedLines, answers);
       const now = performance.now();
       const elapsedMs = playStartedAt ? now - playStartedAt : 0;
       const timeTakenSeconds = Math.max(0, Math.round(elapsedMs / 1000));
@@ -545,7 +425,6 @@ export default function LyricLessonPlayer({
         body: JSON.stringify({
           lessonId,
           assignmentId,
-          scorePercent,
           timeTakenSeconds,
           answers,
           readModeSwitchesUsed: readModeSwitchCount,

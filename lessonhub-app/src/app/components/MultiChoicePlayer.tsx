@@ -6,7 +6,7 @@ import { Assignment, Lesson, MultiChoiceQuestion as PrismaQuestion, MultiChoiceO
 import { Button } from '@/components/ui/button';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
-import { saveMultiChoiceAssignmentDraft, submitMultiChoiceAssignment } from '@/actions/lessonActions';
+import { saveMultiChoiceAssignmentDraft, submitMultiChoiceAssignment } from '@/actions/lessonMutations';
 import { toast } from 'sonner';
 import { RotateCw, Check } from 'lucide-react';
 import Rating from './Rating';

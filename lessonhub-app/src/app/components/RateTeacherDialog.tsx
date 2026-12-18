@@ -18,7 +18,7 @@ import Rating from '@/app/components/Rating';
 import {
   getTeachersForCurrentStudent,
   submitTeacherRating,
-} from '@/actions/studentActions';
+} from '@/actions/studentInteractions';
 
 interface RateTeacherDialogProps {
   open: boolean;

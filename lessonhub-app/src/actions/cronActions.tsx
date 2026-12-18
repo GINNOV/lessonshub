@@ -1,6 +1,4 @@
 // file: src/actions/cronActions.tsx
-'use server';
-
 import prisma from "@/lib/prisma";
 import { AssignmentStatus, LessonType, Role } from "@prisma/client";
 import { getEmailTemplateByName } from '@/actions/adminActions';
@@ -83,7 +81,7 @@ export async function failExpiredAssignments(graceHours: number = 24) {
     });
     if (newsArticleExpired.length > 0) {
       await prisma.assignment.updateMany({
-        where: { id: { in: newsArticleExpired.map(a => a.id) } },
+        where: { id: { in: newsArticleExpired.map(a => a.id) }, status: AssignmentStatus.PENDING, deadline: { lt: now } },
         data: { status: AssignmentStatus.COMPLETED },
       });
     }
@@ -104,20 +102,22 @@ export async function failExpiredAssignments(graceHours: number = 24) {
     const newsArticleIds = expired.filter(a => a.lesson?.type === LessonType.NEWS_ARTICLE).map(a => a.id);
     const failIds = expired.filter(a => a.lesson?.type !== LessonType.NEWS_ARTICLE).map(a => a.id);
 
+    let failedCount = 0;
     if (failIds.length > 0) {
-      await prisma.assignment.updateMany({
-        where: { id: { in: failIds } },
+      const failed = await prisma.assignment.updateMany({
+        where: { id: { in: failIds }, status: AssignmentStatus.PENDING, deadline: { lt: cutoff } },
         data: { status: AssignmentStatus.FAILED },
       });
+      failedCount = failed.count;
     }
     if (newsArticleIds.length > 0) {
       await prisma.assignment.updateMany({
-        where: { id: { in: newsArticleIds } },
+        where: { id: { in: newsArticleIds }, status: AssignmentStatus.PENDING, deadline: { lt: cutoff } },
         data: { status: AssignmentStatus.COMPLETED },
       });
     }
 
-    return { success: true, failedCount: failIds.length };
+    return { success: true, failedCount };
   } catch (error) {
     console.error("FAIL_EXPIRED_ASSIGNMENTS_ERROR", error);
     return { success: false, message: "Failed to fail expired assignments." };
@@ -159,6 +159,7 @@ export async function sendDeadlineReminders() {
     return { success: false, message: "Reminder email template not found." };
   }
 
+  let count = 0;
   for (const assignment of assignments) {
       if (assignment.student.email && assignment.lesson.teacher) {
           const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
@@ -169,7 +170,7 @@ export async function sendDeadlineReminders() {
           } catch {
             deadlineStr = new Date(assignment.deadline).toLocaleString();
           }
-          await sendEmail({
+          const delivered = await sendEmail({
             to: assignment.student.email,
             templateName: 'reminder',
             data: {
@@ -180,13 +181,15 @@ export async function sendDeadlineReminders() {
               button: createButton('Complete Lesson', assignmentUrl, template.buttonColor || undefined),
             }
           });
+      if (!delivered) continue;
       await prisma.assignment.update({
         where: { id: assignment.id },
         data: { reminderSentAt: new Date() },
       });
+      count++;
     }
   }
-  return { success: true, message: `Sent ${assignments.length} reminders.` };
+  return { success: true, message: `Sent ${count} reminders.` };
 }
 
 
@@ -199,6 +202,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
       status: AssignmentStatus.PENDING,
       notifyOnStartDate: true,
       startDate: { lte: windowEnd },
+      deadline: { gte: now },
       // Avoid emailing students who are marked as taking a break.
       student: { isTakingBreak: false },
     },
@@ -232,7 +236,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
       } catch {
         deadlineStr = new Date(assignment.deadline).toLocaleString();
       }
-      await sendEmail({
+      const delivered = await sendEmail({
         to: assignment.student.email,
         templateName: 'new_assignment',
         data: {
@@ -243,6 +247,7 @@ export async function sendStartDateNotifications(referenceDate?: Date, lookahead
           button: createButton('Start Lesson', assignmentUrl, template.buttonColor || undefined),
         },
       });
+      if (!delivered) continue;
       notifiedIds.push(assignment.id);
       count++;
     }

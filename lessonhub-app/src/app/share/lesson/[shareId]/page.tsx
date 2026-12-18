@@ -9,11 +9,11 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 
 interface ShareLessonPageProps {
-  params: { shareId: string };
+  params: Promise<{ shareId: string }>;
 }
 
 export default async function ShareLessonPage({ params }: ShareLessonPageProps) {
-  const { shareId } = params;
+  const { shareId } = await params;
   const [lesson, session] = await Promise.all([
     getLessonByShareId(shareId),
     auth(),

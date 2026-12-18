@@ -30,7 +30,7 @@ export async function sendEmail({
       status = 'FAILED';
       errorMessage = `Email template "${templateName}" not found and could not be created.`;
       console.error(errorMessage);
-      return;
+      return false;
     }
 
     const subject = override ? override.subject : template!.subject;
@@ -105,4 +105,5 @@ export async function sendEmail({
       console.error('Failed to log notification email:', logError);
     }
   }
+  return status === 'SENT';
 }

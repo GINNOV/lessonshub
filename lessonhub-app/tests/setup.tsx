@@ -15,7 +15,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('next/image', () => ({
   __esModule: true,
-  default: (props: Record<string, unknown>) =>
+  default: ({ fill, priority, unoptimized, ...props }: Record<string, unknown>) =>
     React.createElement('img', {
       ...props,
       alt: typeof props.alt === 'string' ? props.alt : '',
@@ -42,7 +42,7 @@ vi.mock('@/app/components/useLessonAutosave', () => ({
   formatAutoSaveStatus: () => '',
 }))
 
-vi.mock('@/actions/lessonActions', () => ({
+vi.mock('@/actions/lessonMutations', () => ({
   saveMultiChoiceAssignmentDraft: vi.fn().mockResolvedValue({ success: true }),
   submitMultiChoiceAssignment: vi.fn().mockResolvedValue({ success: true }),
   submitFlashcardAssignment: vi.fn().mockResolvedValue({ success: true }),

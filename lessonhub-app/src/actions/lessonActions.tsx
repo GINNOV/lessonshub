@@ -1,6 +1,4 @@
 // file: src/actions/lessonActions.tsx
-'use server';
-
 import prisma from "@/lib/prisma";
 import { Role, AssignmentStatus, LessonType, PointReason, Prisma } from "@prisma/client";
 import { revalidatePath } from 'next/cache';
@@ -18,17 +16,20 @@ import { convertExtraPointsToEuro } from "@/lib/points";
 import {
   extractUniqueNewsArticleWords,
   getNewsArticlePenaltyRate,
+  NEWS_ARTICLE_MIN_WORD_LENGTH,
   normalizeNewsArticleWord,
   parseNewsArticleTapNote,
 } from "@/lib/newsArticle";
 import { getComposerExtraTries, hashComposerSeed, normalizeComposerWord, parseComposerSentence } from "@/lib/composer";
 import { validateAssignmentForSubmission } from "@/lib/assignmentValidation";
 import { normalizeMultiChoiceText } from "@/lib/multiChoiceAnswers";
-import { marked } from "marked";
+import { renderMarkdown } from "@/lib/markdown";
 import { cacheTags, revalidateStudentAssignmentViews } from '@/lib/cache-tags';
 import { decimalToNumber, decimalToNullableNumber } from '@/lib/serializers/decimal';
+import { lockTeacherLesson } from '@/lib/teacherLessonLock';
+import { lockAssignment, runAssignmentTransaction } from '@/lib/assignment-lock';
 import {
-  assertAssignmentEditable,
+  assignmentSubmissionWhere,
   assertAssignmentSubmittable,
   findStudentAssignment,
   recordPointsDelta,
@@ -55,72 +56,21 @@ export async function getUploadedImages() {
   }
 }
 
-export async function getStudentsWithStats(teacherId?: string) {
-  const whereClause: any = {
-    role: Role.STUDENT,
-    isTakingBreak: false, // Exclude students who are on a break
-  };
-  if (teacherId) {
-    whereClause.teachers = {
-      some: {
-        teacherId: teacherId
-      }
-    };
-  }
-  const students = await prisma.user.findMany({
-    where: whereClause,
-    include: {
-      assignments: {
-        where: {
-          status: AssignmentStatus.GRADED,
-          score: { not: null },
-        },
-      },
-      teachers: {
-        select: {
-          teacherId: true,
-          classId: true,
-          class: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-        },
-      },
+export async function getStudentsWithStats(teacherId: string) {
+  const links = await prisma.teachersForStudent.findMany({
+    where: { teacherId, student: { role: Role.STUDENT, isTakingBreak: false, isSuspended: false } },
+    orderBy: { student: { name: 'asc' } },
+    select: {
+      classId: true,
+      class: { select: { name: true } },
+      student: { select: { id: true, name: true, email: true, isTakingBreak: true } },
     },
-    orderBy: { name: 'asc' }
   });
-
-  return students.map((student: any) => {
-    const totalPoints = student.assignments.reduce((sum: number, a: any) => sum + (a.score || 0), 0);
-    const { assignments, ...studentData } = student;
-    const linkArr: Array<{
-      teacherId: string;
-      classId: string | null;
-      class?: { id: string; name: string | null } | null;
-    }> = student.teachers || [];
-    const currentClassId = teacherId
-      ? (linkArr.find(l => l.teacherId === teacherId)?.classId ?? null)
-      : null;
-    const currentClassName = teacherId
-      ? (linkArr.find(l => l.teacherId === teacherId)?.class?.name ?? null)
-      : null;
-    const serializableStudent = {
-      ...studentData,
-      defaultLessonPrice: studentData.defaultLessonPrice?.toNumber?.() ?? null,
-      referralRewardPercent: studentData.referralRewardPercent
-        ? Number(studentData.referralRewardPercent.toString())
-        : 0,
-      referralRewardMonthlyAmount: studentData.referralRewardMonthlyAmount
-        ? Number(studentData.referralRewardMonthlyAmount.toString())
-        : 0,
-      currentClassId,
-      currentClassName,
-      totalPoints,
-    };
-    return serializableStudent;
-  });
+  return links.map(({ student, classId, class: studentClass }) => ({
+    ...student,
+    currentClassId: classId,
+    currentClassName: studentClass?.name ?? null,
+  }));
 }
 
 export async function deleteLesson(lessonId: string) {
@@ -312,45 +262,15 @@ export async function sendCustomEmailToAssignedStudents(lessonId: string, subjec
     }
 }
 
-export async function assignLessonByShareId(shareId: string, studentId: string) {
-    try {
-        const lesson = await prisma.lesson.findFirst({ where: { public_share_id: shareId } });
-        if (!lesson) {
-            return { success: false, error: 'Shared lesson not found.' };
-        }
-        
-        const existingAssignment = await prisma.assignment.findFirst({
-            where: { lessonId: lesson.id, studentId: studentId }
-        });
-
-        if (existingAssignment) {
-            return { success: true, assignment: existingAssignment };
-        }
-
-        const initialDeadline = new Date(Date.now() + 36 * 60 * 60 * 1000);
-        const newAssignment = await prisma.assignment.create({
-            data: {
-                studentId: studentId,
-                lessonId: lesson.id,
-                deadline: initialDeadline,
-                originalDeadline: initialDeadline,
-            }
-        });
-
-        revalidatePath('/my-lessons');
-        return { success: true, assignment: newAssignment };
-    } catch (error) {
-        return { success: false, error: 'Failed to assign lesson.' };
-    }
-}
-
 export async function completeFlashcardAssignment(assignmentId: string, studentId: string) {
   try {
     const assignment = await findStudentAssignment(studentId, assignmentId, {
+      where: { lesson: { type: LessonType.FLASHCARD } },
       select: {
         id: true,
         status: true,
         deadline: true,
+        startDate: true,
         lessonId: true,
       },
     });
@@ -360,7 +280,7 @@ export async function completeFlashcardAssignment(assignmentId: string, studentI
     }
 
     const updatedAssignment = await prisma.assignment.update({
-      where: { id: assignmentId },
+      where: assignmentSubmissionWhere(assignmentId, studentId),
       data: { status: AssignmentStatus.COMPLETED },
     });
     revalidateStudentAssignmentViews({
@@ -379,84 +299,64 @@ export async function completeNewsArticleAssignment(
   studentId: string,
   rating?: number | null
 ) {
-    try {
-        const assignment = await findStudentAssignment(studentId, assignmentId, {
-          where: { id: assignmentId, studentId },
-          include: {
-            lesson: { select: { price: true, newsArticleConfig: true } },
-            student: { select: { totalPoints: true } },
-          },
-        });
-        if (!assignment) {
-          return { success: false, error: 'Assignment not found or unauthorized.' };
-        }
-        const submittable = assertAssignmentSubmittable(assignment);
-        if (!submittable.ok) {
-          return { success: false, error: submittable.error };
-        }
+  try {
+    const result = await prisma.$transaction(async (tx) => {
+      if (!(await lockAssignment(tx, { id: assignmentId, studentId }))) {
+        return { success: false, error: 'Assignment not found or unauthorized.' } as const;
+      }
+      const assignment = await tx.assignment.findUniqueOrThrow({
+        where: { id: assignmentId },
+        include: { lesson: { select: { type: true, price: true, newsArticleConfig: true } } },
+      });
+      if (assignment.lesson.type !== LessonType.NEWS_ARTICLE) {
+        return { success: false, error: 'Assignment not found or unauthorized.' } as const;
+      }
+      const submittable = validateAssignmentForSubmission(assignment);
+      if (!submittable.ok) return { success: false, error: submittable.error } as const;
 
-        const lessonPrice = assignment.lesson.price?.toNumber?.() ?? Number(assignment.lesson.price ?? 0);
-        const markdown = assignment.lesson.newsArticleConfig?.markdown ?? '';
+      const tapTransactions = await tx.pointTransaction.findMany({
+        where: { assignmentId, userId: studentId, reason: PointReason.NEWS_ARTICLE_TAP },
+        select: { note: true },
+      });
+      const tappedWords = new Set<string>();
+      for (const { note } of tapTransactions) {
+        const word = parseNewsArticleTapNote(note);
+        if (word && word.length >= NEWS_ARTICLE_MIN_WORD_LENGTH) tappedWords.add(word);
+      }
+      const totalWordCount = extractUniqueNewsArticleWords(assignment.lesson.newsArticleConfig?.markdown ?? '').size;
+      const uniqueTapCount = tappedWords.size;
+      const tapRatio = totalWordCount > 0 ? uniqueTapCount / totalWordCount : 0;
+      const penaltyRate = totalWordCount > 0 ? getNewsArticlePenaltyRate(tapRatio) : 0;
+      const penaltyEuros = assignment.lesson.price.toNumber() * penaltyRate;
+      const penaltyPoints = Math.round(penaltyEuros * 100);
 
-        const tapTransactions = await prisma.pointTransaction.findMany({
-          where: {
-            assignmentId,
-            reason: PointReason.NEWS_ARTICLE_TAP,
-          },
-          select: { note: true },
-        });
-
-        const tappedWords = new Set<string>();
-        tapTransactions.forEach((tx) => {
-          const normalized = parseNewsArticleTapNote(tx.note);
-          if (!normalized) return;
-          if (normalized.length >= 5) {
-            tappedWords.add(normalized);
-          }
-        });
-
-        const totalWords = extractUniqueNewsArticleWords(markdown);
-        const totalWordCount = totalWords.size;
-        const uniqueTapCount = tappedWords.size;
-        const tapRatio = totalWordCount > 0 ? uniqueTapCount / totalWordCount : 0;
-
-        const penaltyRate = totalWordCount > 0 ? getNewsArticlePenaltyRate(tapRatio) : 0;
-        const penaltyEuros = lessonPrice * penaltyRate;
-        const penaltyPoints = Math.round(penaltyEuros * 100);
-        const tapPercent = totalWordCount > 0 ? Math.round(tapRatio * 100) : 0;
-
-        const updatedAssignment = await prisma.$transaction(async (tx) => {
-          const updated = await tx.assignment.update({
-            where: { id: assignmentId },
-            data: {
-              status: AssignmentStatus.COMPLETED,
-              rating: typeof rating === 'number' && rating > 0 ? rating : null,
-            },
-          });
-
-          if (penaltyPoints > 0) {
-            await recordPointsDelta({
-              tx,
-              userId: studentId,
-              assignmentId,
-              pointsDelta: -penaltyPoints,
-              amountEuro: new Prisma.Decimal(-penaltyEuros),
-              reason: PointReason.NEWS_ARTICLE_TAP,
-              note: `News Article penalty: ${uniqueTapCount}/${totalWordCount} unique words (${tapPercent}%)`,
-            });
-          }
-
-          return updated;
-        });
-        revalidateStudentAssignmentViews({
+      const updated = await tx.assignment.update({
+        where: assignmentSubmissionWhere(assignmentId, studentId),
+        data: {
+          status: AssignmentStatus.COMPLETED,
+          rating: typeof rating === 'number' && rating > 0 ? rating : null,
+        },
+      });
+      if (penaltyPoints > 0) {
+        await recordPointsDelta({
+          tx,
+          userId: studentId,
           assignmentId,
-          studentId,
-          lessonId: assignment.lessonId,
+          pointsDelta: -penaltyPoints,
+          amountEuro: new Prisma.Decimal(-penaltyEuros),
+          reason: PointReason.NEWS_ARTICLE_TAP,
+          note: `News Article penalty: ${uniqueTapCount}/${totalWordCount} unique words (${Math.round(tapRatio * 100)}%)`,
         });
-        return { success: true, data: updatedAssignment };
-    } catch (error) {
-        return { success: false, error: 'Failed to complete assignment.' };
+      }
+      return { success: true, data: updated } as const;
+    });
+    if (result.success) {
+      revalidateStudentAssignmentViews({ assignmentId, studentId, lessonId: result.data.lessonId });
     }
+    return result;
+  } catch (error) {
+    return { success: false, error: 'Failed to complete assignment.' };
+  }
 }
 
 export async function submitFlashcardAssignment(
@@ -471,7 +371,7 @@ export async function submitFlashcardAssignment(
 
   try {
     const assignment = await prisma.assignment.findFirst({
-      where: { id: assignmentId, studentId: session.user.id },
+      where: { id: assignmentId, studentId: session.user.id, lesson: { type: LessonType.FLASHCARD } },
       include: {
         lesson: { include: { teacher: true } },
         student: true,
@@ -490,7 +390,7 @@ export async function submitFlashcardAssignment(
     const score = totalCount > 0 ? Math.round((correctCount / totalCount) * 10) : 0;
 
     await prisma.assignment.update({
-      where: { id: assignmentId },
+      where: assignmentSubmissionWhere(assignmentId, session.user.id),
       data: {
         answers: answers,
         status: AssignmentStatus.COMPLETED,
@@ -525,8 +425,14 @@ export async function submitFlashcardAssignment(
 }
 
 export async function submitMultiChoiceAssignment(assignmentId: string, studentId: string, answers: { [key: string]: string }, rating?: number) {
+    const session = await auth();
+    if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+      return { success: false, error: 'Unauthorized' };
+    }
+
     try {
         const assignment = await findStudentAssignment(studentId, assignmentId, {
+            where: { lesson: { type: LessonType.MULTI_CHOICE } },
             include: { lesson: { include: { multiChoiceQuestions: { include: { options: true }}}}}
         });
         if (!assignment) return { success: false, error: 'Assignment not found' };
@@ -535,18 +441,23 @@ export async function submitMultiChoiceAssignment(assignmentId: string, studentI
           return { success: false, error: submittable.error };
         }
 
+        if (assignment.lesson.multiChoiceQuestions.length === 0) {
+          return { success: false, error: 'This quiz has no questions.' };
+        }
+
         let correctCount = 0;
         const processedAnswers = assignment.lesson.multiChoiceQuestions.map(q => {
-            const selectedOptionId = answers[q.id];
+            const selectedOptionId = answers[q.id] ?? null;
             const selectedOptionIndex = q.options.findIndex(o => o.id === selectedOptionId);
             const selectedOption =
               selectedOptionIndex >= 0 ? q.options[selectedOptionIndex] : null;
             const correctOption = q.options.find(o => o.isCorrect);
             const normalizedSelected = selectedOption ? normalizeMultiChoiceText(selectedOption.text) : null;
             const normalizedCorrect = correctOption ? normalizeMultiChoiceText(correctOption.text) : null;
-            const isCorrect =
-              selectedOptionId === correctOption?.id ||
-              (normalizedSelected && normalizedCorrect && normalizedSelected === normalizedCorrect);
+            const isCorrect = Boolean(correctOption && (
+              selectedOptionId === correctOption.id ||
+              (normalizedSelected && normalizedSelected === normalizedCorrect)
+            ));
             if (isCorrect) correctCount++;
             return {
               questionId: q.id,
@@ -560,7 +471,7 @@ export async function submitMultiChoiceAssignment(assignmentId: string, studentI
         const score = Math.round((correctCount / assignment.lesson.multiChoiceQuestions.length) * 10);
 
         const updatedAssignment = await prisma.assignment.update({
-            where: { id: assignmentId },
+            where: assignmentSubmissionWhere(assignmentId, studentId),
             data: {
                 answers: processedAnswers,
                 status: AssignmentStatus.COMPLETED,
@@ -589,10 +500,16 @@ export async function saveMultiChoiceAssignmentDraft(
   studentId: string,
   data: { answers: Record<string, string>; rating?: number | undefined }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false as const, error: 'Unauthorized' };
+  }
+
   try {
     return await saveAssignmentDraft({
       assignmentId,
       studentId,
+      lessonType: LessonType.MULTI_CHOICE,
       data: {
         draftAnswers: data.answers as Prisma.InputJsonValue,
         draftRating: typeof data.rating === 'number' ? data.rating : null,
@@ -601,7 +518,7 @@ export async function saveMultiChoiceAssignmentDraft(
     });
   } catch (error) {
     console.error('Failed to save multi-choice draft:', error);
-    return { success: false, error: 'Unable to save draft right now.' };
+    return { success: false as const, error: 'Unable to save draft right now.' };
   }
 }
 
@@ -610,10 +527,16 @@ export async function saveComposerAssignmentDraft(
   studentId: string,
   data: { answers: Record<number, string>; tries: Record<number, number>; rating?: number | undefined }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false as const, error: 'Unauthorized' };
+  }
+
   try {
     return await saveAssignmentDraft({
       assignmentId,
       studentId,
+      lessonType: LessonType.COMPOSER,
       data: {
         draftAnswers: { answers: data.answers, tries: data.tries } as Prisma.InputJsonValue,
         draftRating: typeof data.rating === 'number' ? data.rating : null,
@@ -622,7 +545,7 @@ export async function saveComposerAssignmentDraft(
     });
   } catch (error) {
     console.error('Failed to save composer draft:', error);
-    return { success: false, error: 'Unable to save draft right now.' };
+    return { success: false as const, error: 'Unable to save draft right now.' };
   }
 }
 
@@ -631,6 +554,11 @@ export async function submitComposerAssignment(
   studentId: string,
   data: { answers: Array<{ index: number; word: string; prompt?: string }>; tries?: Record<number, number>; rating?: number }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   try {
     const assignment = await findStudentAssignment(studentId, assignmentId, {
       include: {
@@ -719,7 +647,7 @@ export async function submitComposerAssignment(
     const pointsPenalty = totalExtraTries * 50;
     const updatedAssignment = await prisma.$transaction(async (tx) => {
       const updated = await tx.assignment.update({
-        where: { id: assignmentId },
+        where: assignmentSubmissionWhere(assignmentId, studentId),
         data: {
           answers: processedAnswers as Prisma.InputJsonValue,
           status: AssignmentStatus.COMPLETED,
@@ -777,8 +705,14 @@ export async function submitStandardAssignment(
   studentId: string,
   data: { answers: string[]; studentNotes: string; rating?: number }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   try {
     const assignment = await findStudentAssignment(studentId, assignmentId, {
+      where: { lesson: { type: LessonType.STANDARD } },
       include: {
         lesson: { include: { teacher: true } },
         student: true,
@@ -792,7 +726,7 @@ export async function submitStandardAssignment(
       return { success: false, error: submittable.error };
     }
     const updatedAssignment = await prisma.assignment.update({
-      where: { id: assignmentId },
+      where: assignmentSubmissionWhere(assignmentId, studentId),
       data: {
         answers: data.answers,
         studentNotes: data.studentNotes,
@@ -840,10 +774,16 @@ export async function saveStandardAssignmentDraft(
   studentId: string,
   data: { answers: string[]; studentNotes: string; rating?: number }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false as const, error: 'Unauthorized' };
+  }
+
   try {
     return await saveAssignmentDraft({
       assignmentId,
       studentId,
+      lessonType: LessonType.STANDARD,
       data: {
         draftAnswers: data.answers as Prisma.InputJsonValue,
         draftStudentNotes: data.studentNotes || null,
@@ -853,7 +793,7 @@ export async function saveStandardAssignmentDraft(
     });
   } catch (error) {
     console.error("Failed to save draft:", error);
-    return { success: false, error: "Unable to save draft right now." };
+    return { success: false as const, error: "Unable to save draft right now." };
   }
 }
 
@@ -1241,6 +1181,11 @@ export async function getAssignmentById(assignmentId: string, studentId: string)
         },
       },
     });
+    if (assignment) {
+      assignment.lesson.lyricAttempts = assignment.lesson.lyricAttempts.filter(
+        attempt => attempt.createdAt >= assignment.assignedAt,
+      );
+    }
     return assignment;
   } catch (error) {
     console.error("Failed to fetch assignment:", error);
@@ -1419,6 +1364,7 @@ export async function getSubmissionForGrading(assignmentId: string, teacherId: s
                 where: {
                     lessonId: submission.lessonId,
                     studentId: submission.studentId,
+                    createdAt: { gte: submission.assignedAt },
                 },
                 orderBy: { createdAt: 'desc' },
                 take: 1,
@@ -1438,12 +1384,12 @@ export async function getSubmissionForGrading(assignmentId: string, teacherId: s
     }
 }
 
-export async function getStudentStats(studentId: string) {
+export async function getStudentStats(studentId: string, db: Prisma.TransactionClient = prisma) {
   if (!studentId) {
     return { totalValue: 0, totalPoints: 0 };
   }
   try {
-    const student = await prisma.user.findUnique({
+    const student = await db.user.findUnique({
       where: { id: studentId },
       select: { isPaying: true, totalPoints: true },
     });
@@ -1453,7 +1399,7 @@ export async function getStudentStats(studentId: string) {
     }
 
     const [assignments, goldStarsSum, arkaningSum, newsArticleSum, flipperSum, marketplaceSum] = await Promise.all([
-      prisma.assignment.findMany({
+      db.assignment.findMany({
         where: {
           studentId: studentId,
         },
@@ -1469,23 +1415,23 @@ export async function getStudentStats(studentId: string) {
           lesson: { select: { price: true, type: true, composerConfig: { select: { maxTries: true } } } },
         },
       }),
-      prisma.goldStar.aggregate({
+      db.goldStar.aggregate({
         where: { studentId },
         _sum: { amountEuro: true },
       }),
-      prisma.pointTransaction.aggregate({
+      db.pointTransaction.aggregate({
         where: { userId: studentId, reason: PointReason.ARKANING_GAME },
         _sum: { amountEuro: true },
       }),
-      prisma.pointTransaction.aggregate({
+      db.pointTransaction.aggregate({
         where: { userId: studentId, reason: PointReason.NEWS_ARTICLE_TAP },
         _sum: { amountEuro: true },
       }),
-      prisma.pointTransaction.aggregate({
+      db.pointTransaction.aggregate({
         where: { userId: studentId, reason: PointReason.FLIPPER_MATCH },
         _sum: { amountEuro: true },
       }),
-      prisma.pointTransaction.aggregate({
+      db.pointTransaction.aggregate({
         where: { userId: studentId, reason: PointReason.MARKETPLACE_PURCHASE },
         _sum: { amountEuro: true },
       }),
@@ -1537,33 +1483,12 @@ export async function getStudentStats(studentId: string) {
   }
 }
 
-export async function generateShareLink(lessonId: string) {
-  const session = await auth();
-  if (!session?.user?.id) {
-    return { success: false, error: 'Unauthorized' };
-  }
-
-  try {
-    const lesson = await prisma.lesson.findUnique({
-      where: { id: lessonId },
-      select: { public_share_id: true }
-    });
-
-    if (lesson?.public_share_id) {
-      return { success: true, url: `${process.env.AUTH_URL}/share/lesson/${lesson.public_share_id}` };
-    }
-
-    const shareId = nanoid(12);
-    await prisma.lesson.update({
-      where: { id: lessonId },
-      data: { public_share_id: shareId }
-    });
-
-    return { success: true, url: `${process.env.AUTH_URL}/share/lesson/${shareId}` };
-  } catch (error) {
-    console.error("Failed to generate share link:", error);
-    return { success: false, error: 'Failed to generate share link.' };
-  }
+export async function generateShareLink(
+  lessonId: string,
+): Promise<{ success: true; url: string } | { success: false; error: string }> {
+  const result = await ensureLessonShareLink(lessonId);
+  if (!result.shareId) return { success: false, error: result.error ?? 'Unable to create share link.' };
+  return { success: true, url: `${process.env.AUTH_URL}/share/lesson/${result.shareId}` };
 }
 
 export async function ensureLessonShareLink(lessonId: string) {
@@ -1614,9 +1539,14 @@ export async function ensureLessonShareLink(lessonId: string) {
 }
 
 export async function sendManualReminder(assignmentId: string) {
+  const session = await auth();
+  if (!session?.user?.id || session.user.role !== Role.TEACHER) {
+    return { success: false, error: 'Unauthorized' };
+  }
+
   try {
     const assignment = await prisma.assignment.findUnique({
-      where: { id: assignmentId },
+      where: { id: assignmentId, lesson: { teacherId: session.user.id } },
       include: {
         student: true,
         lesson: {
@@ -1637,7 +1567,7 @@ export async function sendManualReminder(assignmentId: string) {
         return { success: false, error: 'Manual reminder email template not found.' };
     }
     const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
-    await sendEmail({
+    const delivered = await sendEmail({
         to: assignment.student.email,
         templateName: 'manual_reminder',
         data: {
@@ -1648,6 +1578,9 @@ export async function sendManualReminder(assignmentId: string) {
         }
     });
 
+    if (!delivered) {
+      return { success: false, error: 'Unable to send the reminder.' };
+    }
     await prisma.assignment.update({
       where: { id: assignmentId },
       data: { reminderSentAt: new Date() },
@@ -1664,29 +1597,42 @@ export async function sendManualReminder(assignmentId: string) {
 
 export async function failAssignment(assignmentId: string) {
   const session = await auth();
-  if (!session?.user?.id || session.user.role !== Role.TEACHER) {
+  const teacherId = session?.user?.id;
+  if (!teacherId || session.user.role !== Role.TEACHER) {
     return { success: false, error: 'Unauthorized' };
   }
-  
+
   try {
-    const assignment = await prisma.assignment.findUnique({
-      where: { id: assignmentId },
-      include: { student: true, lesson: true },
-    });
-    
-    if (!assignment) {
-      return { success: false, error: 'Assignment not found' };
-    }
-    
-    if (new Date() < new Date(assignment.deadline)) {
-      return { success: false, error: 'Cannot fail an assignment before its deadline.' };
-    }
+    const outcome = await prisma.$transaction(async (tx) => {
+      const target = await tx.assignment.findUnique({
+        where: { id: assignmentId, lesson: { teacherId } },
+        select: { lessonId: true },
+      });
+      if (!target || !(await lockTeacherLesson(tx, target.lessonId, teacherId))) {
+        return { success: false, error: 'Assignment not found' } as const;
+      }
 
-    await prisma.assignment.update({
-      where: { id: assignmentId },
-      data: { status: AssignmentStatus.FAILED, score: -1 },
-    });
+      const assignment = await tx.assignment.findUnique({
+        where: { id: assignmentId, lessonId: target.lessonId },
+        select: { deadline: true },
+      });
+      if (!assignment) {
+        return { success: false, error: 'Assignment not found' } as const;
+      }
+      if (new Date() < assignment.deadline) {
+        return { success: false, error: 'Cannot fail an assignment before its deadline.' } as const;
+      }
 
+      const updated = await tx.assignment.update({
+        where: { id: assignmentId, lessonId: target.lessonId },
+        data: { status: AssignmentStatus.FAILED, score: -1 },
+        include: { student: { select: { name: true, email: true } }, lesson: { select: { title: true } } },
+      });
+      return { success: true, assignment: updated } as const;
+    });
+    if (!outcome.success) return outcome;
+
+    const { assignment } = outcome;
     const template = await getEmailTemplateByName('failed');
     if (template && assignment.student?.email) {
       const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
@@ -1855,8 +1801,8 @@ export async function gradeAssignment(
     return { success: false, error: "Unauthorized" };
   }
 
-  if (typeof data.score !== 'number' || Number.isNaN(data.score) || !Number.isFinite(data.score)) {
-    return { success: false, error: "Score is required to grade this assignment." };
+  if (!Number.isInteger(data.score) || data.score < 0 || data.score > 10) {
+    return { success: false, error: "Score must be a whole number between 0 and 10." };
   }
   const extraPoints =
     typeof data.extraPoints === 'number' && Number.isFinite(data.extraPoints)
@@ -1867,99 +1813,53 @@ export async function gradeAssignment(
   }
 
   try {
-    const assignment = await prisma.assignment.findFirst({
-      where: {
-        id: assignmentId,
-        lesson: {
-          teacherId: session.user.id,
+    const gradingOutcome = await runAssignmentTransaction(async (tx) => {
+      if (!(await lockAssignment(tx, { id: assignmentId, teacherId: session.user.id }))) return null;
+      const assignment = await tx.assignment.findUnique({
+        where: { id: assignmentId, lesson: { teacherId: session.user.id } },
+        include: { student: { select: { name: true, email: true } }, lesson: { select: { title: true, difficulty: true } } },
+      });
+      if (!assignment) return null;
+
+      const now = new Date();
+      const basePoints = calculateAssignmentPoints({
+        score: data.score,
+        difficulty: assignment.lesson?.difficulty ?? null,
+        deadline: assignment.deadline,
+        gradedAt: now,
+        assignedAt: assignment.assignedAt,
+      });
+      const pointsAwarded = Math.max(0, basePoints + extraPoints);
+
+      const updatedAssignment = await tx.assignment.update({
+        where: { id: assignmentId },
+        data: {
+          score: data.score,
+          teacherComments: data.teacherComments,
+          teacherAnswerComments: data.answerComments,
+          status: AssignmentStatus.GRADED,
+          gradedAt: now,
+          pointsAwarded,
+          extraPoints,
+          gradedByTeacher: true,
         },
-      },
-      include: {
-        student: true,
-        lesson: true,
-      }
-    });
+      });
 
-    if (!assignment) {
-      return { success: false, error: "Assignment not found or you don't have permission to grade it." };
-    }
-
-    const now = new Date();
-    const basePoints = calculateAssignmentPoints({
-      score: data.score,
-      difficulty: assignment.lesson?.difficulty ?? null,
-      deadline: assignment.deadline,
-      gradedAt: now,
-      assignedAt: assignment.assignedAt,
-    });
-    const pointsAwarded = Math.max(0, basePoints + extraPoints);
-
-    const gradingOutcome = await prisma.$transaction(async (tx) => {
-      let updatedAssignment;
-      try {
-        updatedAssignment = await tx.assignment.update({
-          where: { id: assignmentId },
-          data: {
-            score: data.score,
-            teacherComments: data.teacherComments,
-            teacherAnswerComments:
-              data.answerComments && Object.keys(data.answerComments).length > 0
-                ? (data.answerComments as unknown as object)
-                : undefined,
-            status: AssignmentStatus.GRADED,
-            gradedAt: now,
-            pointsAwarded,
-            extraPoints,
-            gradedByTeacher: true,
-          },
-        });
-      } catch (err) {
-        const hasPerAnswer = data.answerComments && Object.keys(data.answerComments).length > 0;
-        const appended = hasPerAnswer
-          ? `${data.teacherComments || ''}\n\nPer-answer comments:\n${Object.entries(data.answerComments as Record<number, string>)
-              .map(([i, c]) => `- Q${Number(i) + 1}: ${c}`)
-              .join('\n')}`
-          : data.teacherComments;
-
-        updatedAssignment = await tx.assignment.update({
-          where: { id: assignmentId },
-          data: {
-            score: data.score,
-            teacherComments: appended,
-            status: AssignmentStatus.GRADED,
-            gradedAt: now,
-            pointsAwarded,
-            extraPoints,
-            gradedByTeacher: true,
-          },
-        });
-      }
-
-      const previousPoints = assignment.pointsAwarded ?? 0;
-      const pointsDelta = pointsAwarded - previousPoints;
-      let totalPoints = assignment.student.totalPoints ?? 0;
-
-      if (pointsDelta !== 0) {
-        totalPoints += pointsDelta;
-        await tx.user.update({
-          where: { id: assignment.studentId },
-          data: {
-            totalPoints,
-          },
-        });
-
-        await tx.pointTransaction.create({
-          data: {
+      const pointsDelta = pointsAwarded - assignment.pointsAwarded;
+      const totalPoints = pointsDelta !== 0
+        ? await recordPointsDelta({
+            tx,
             userId: assignment.studentId,
             assignmentId,
-            points: pointsDelta,
+            pointsDelta,
             reason: PointReason.ASSIGNMENT_GRADED,
             note: `Scored ${data.score}/10 on ${assignment.lesson.title}${
               extraPoints > 0 ? ` (+${extraPoints} bonus points)` : ''
             }`,
-          },
-        });
-      }
+          })
+        : (await tx.$queryRaw<{ totalPoints: number }[]>`
+            SELECT "totalPoints" FROM "User" WHERE id = ${assignment.studentId} FOR NO KEY UPDATE
+          `)[0].totalPoints;
 
       const badgeResult = await awardBadgesForStudent({
         tx,
@@ -1970,6 +1870,7 @@ export async function gradeAssignment(
       });
 
       return {
+        assignment,
         updatedAssignment,
         pointsAwarded,
         pointsDelta,
@@ -1977,13 +1878,17 @@ export async function gradeAssignment(
         awardedBadges: badgeResult.awardedBadges,
       };
     });
+    if (!gradingOutcome) {
+      return { success: false, error: "Assignment not found or you don't have permission to grade it." };
+    }
+    const { assignment } = gradingOutcome;
 
     const template = await getEmailTemplateByName('graded');
     if (template && assignment.student?.email) {
       try {
         const assignmentUrl = `${process.env.AUTH_URL}/assignments/${assignment.id}`;
         const teacherCommentsHtml = data.teacherComments
-          ? ((await marked.parse(data.teacherComments, { breaks: true })) as string)
+          ? renderMarkdown(data.teacherComments)
           : '';
         const extraPointsLineEn =
           extraPoints > 0
@@ -2126,7 +2031,7 @@ export async function getFreeForAllLessons(studentId: string) {
 
 export async function startFreeLesson(lessonId: string) {
   const session = await auth();
-  if (!session?.user?.id) {
+  if (!session?.user?.id || session.user.role !== Role.STUDENT) {
     return { success: false, error: "Unauthorized" };
   }
   const studentId = session.user.id;
@@ -2194,10 +2099,16 @@ export async function saveLyricAssignmentDraft(
     readModeSwitches: number;
   }
 ) {
+  const session = await auth();
+  if (session?.user?.role !== Role.STUDENT || session.user.id !== studentId) {
+    return { success: false as const, error: 'Unauthorized' };
+  }
+
   try {
     return await saveAssignmentDraft({
       assignmentId,
       studentId,
+      lessonType: LessonType.LYRIC,
       data: {
         lyricDraftAnswers: data.answers as Prisma.InputJsonValue,
         lyricDraftMode: data.mode,
@@ -2207,7 +2118,7 @@ export async function saveLyricAssignmentDraft(
     });
   } catch (error) {
     console.error('Failed to save lyric draft:', error);
-    return { success: false, error: 'Unable to save draft right now.' };
+    return { success: false as const, error: 'Unable to save draft right now.' };
   }
 }
 

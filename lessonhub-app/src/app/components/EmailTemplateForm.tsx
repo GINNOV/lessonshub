@@ -18,7 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Dialog } from '@/components/ui/dialog';
-import { updateEmailTemplate, sendTestEmail } from '@/actions/adminActions';
+import { updateEmailTemplate, sendTestEmail } from '@/actions/adminMutations';
 import PlaceholderGuide from './PlaceholderGuide';
 import { toast } from 'sonner';
 import { createButton, defaultEmailTemplates, replacePlaceholders } from '@/lib/email-templates';
